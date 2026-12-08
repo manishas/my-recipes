@@ -18,11 +18,41 @@ REAL_ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_FILES = [
     "AGENTS.md",
     "CLAUDE.md",
+    "docs/ARCHITECTURE.md",
+    "docs/GLOSSARY.md",
     "docs/specs/README.md",
     "README.md",
 ]
 
-LINK_FILES = ["AGENTS.md", "CLAUDE.md", "README.md", "docs/specs/README.md"]
+LINK_FILES = [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "README.md",
+    "docs/ARCHITECTURE.md",
+    "docs/GLOSSARY.md",
+    "docs/specs/README.md",
+]
+
+# Docs that must not present the session secret as configurable.
+SECRET_DOCS = ["AGENTS.md", "docs/ARCHITECTURE.md", "docs/GLOSSARY.md"]
+
+AGENTS_LINKS = ["docs/ARCHITECTURE.md", "docs/GLOSSARY.md"]
+
+GLOSSARY_TERMS = [
+    "family",
+    "member",
+    "tools",
+    "spices",
+    "modified",
+    "family members",
+    "list_type",
+    "shopping",
+    "chores",
+    "other",
+    "task list",
+    "task item",
+    "invite code",
+]
 
 # (label, regex) each must match somewhere in AGENTS.md.
 AGENTS_PHRASES = [
@@ -82,8 +112,7 @@ def check_agents_phrases(root):
 
 
 def check_secret(root):
-    """AGENTS.md says the secret is hard-coded; that must match app/main.py,
-    and AGENTS.md must not invent a configuration mechanism."""
+    """AGENTS.md says the secret is hard-coded; that must match app/main.py."""
     agents = Path(root) / "AGENTS.md"
     main = Path(root) / "app" / "main.py"
     if not agents.is_file() or not main.is_file():
@@ -99,9 +128,20 @@ def check_secret(root):
         problems.append(
             "AGENTS.md says the secret is hard-coded but app/main.py has no literal secret_key"
         )
-    for rx in BANNED_SECRET_TOKENS:
-        if re.search(rx, text):
-            problems.append("AGENTS.md has banned secret token: " + rx)
+    return problems
+
+
+def check_banned_tokens(root):
+    """No doc that talks about the secret may invent a configuration path."""
+    problems = []
+    for rel in SECRET_DOCS:
+        path = Path(root) / rel
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for rx in BANNED_SECRET_TOKENS:
+            if re.search(rx, text):
+                problems.append("%s has banned secret token: %s" % (rel, rx))
     return problems
 
 
@@ -192,10 +232,123 @@ def check_readme_links_agents(root):
     return []
 
 
+def modules_missing(root):
+    """Modules found by globbing app/*.py and app/routers/*.py that the
+    architecture doc does not name by exact path (so app/auth.py does not
+    cover app/routers/auth.py, and a common-word stem in prose covers nothing)."""
+    arch = Path(root) / "docs" / "ARCHITECTURE.md"
+    if not arch.is_file():
+        return []
+    text = arch.read_text(encoding="utf-8")
+    missing = []
+    for pattern in ("app/*.py", "app/routers/*.py"):
+        for py in sorted(Path(root).glob(pattern)):
+            if py.name == "__init__.py":
+                continue
+            rel = py.relative_to(root).as_posix()
+            if not re.search(r"(?<![\w/])" + re.escape(rel) + r"(?!\w)", text):
+                missing.append(rel)
+    return missing
+
+
+def models_missing(root):
+    """Classes declared `class X(Base)` in app/models.py that the architecture
+    doc does not name as an exact backticked token."""
+    arch = Path(root) / "docs" / "ARCHITECTURE.md"
+    models = Path(root) / "app" / "models.py"
+    if not arch.is_file() or not models.is_file():
+        return []
+    text = arch.read_text(encoding="utf-8")
+    tree = ast.parse(models.read_text(encoding="utf-8"), filename=str(models))
+    names = [
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and any(isinstance(b, ast.Name) and b.id == "Base" for b in node.bases)
+    ]
+    return [n for n in names if "`" + n + "`" not in text]
+
+
+HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
+BOLD_TERM_RE = re.compile(r"^\s*(?:[-*]\s+)?\*\*([^*\n]+?)\*\*")
+
+
+def _entry_names(text):
+    names = set()
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = HEADING_RE.match(line) or BOLD_TERM_RE.match(line)
+        if m:
+            names.add(m.group(1).strip().strip("`").rstrip(":").strip().lower())
+    return names
+
+
+def terms_missing(root):
+    """Glossary terms that are not an entry name (a heading or a leading bold
+    term), compared exactly: a word inside another entry does not count."""
+    path = Path(root) / "docs" / "GLOSSARY.md"
+    if not path.is_file():
+        return []
+    names = _entry_names(path.read_text(encoding="utf-8"))
+    return [t for t in GLOSSARY_TERMS if t not in names]
+
+
+def check_modules(root):
+    return ["ARCHITECTURE.md does not name module: " + m for m in modules_missing(root)]
+
+
+def check_models(root):
+    return [
+        "ARCHITECTURE.md does not name model as `%s`" % m for m in models_missing(root)
+    ]
+
+
+def check_glossary(root):
+    return ["GLOSSARY.md has no entry for term: " + t for t in terms_missing(root)]
+
+
+def schemas_unused_line(root):
+    """True when a line of ARCHITECTURE.md names app/schemas.py and says unused."""
+    arch = Path(root) / "docs" / "ARCHITECTURE.md"
+    if not arch.is_file():
+        return True
+    lines = [
+        ln
+        for ln in arch.read_text(encoding="utf-8").splitlines()
+        if "app/schemas.py" in ln
+    ]
+    return any(re.search(r"\bunused\b", ln) for ln in lines)
+
+
+def check_architecture_schemas(root):
+    if schemas_unused_line(root):
+        return []
+    return ["ARCHITECTURE.md has no line saying app/schemas.py is unused"]
+
+
+def check_agents_links_docs(root):
+    path = Path(root) / "AGENTS.md"
+    if not path.is_file():
+        return []
+    targets = [t.split("#", 1)[0] for t in LINK_RE.findall(path.read_text(encoding="utf-8"))]
+    return ["AGENTS.md does not link " + t for t in AGENTS_LINKS if t not in targets]
+
+
 CHECKS = [
     check_files_exist,
     check_agents_phrases,
     check_secret,
+    check_banned_tokens,
+    check_modules,
+    check_models,
+    check_glossary,
+    check_architecture_schemas,
+    check_agents_links_docs,
     check_schemas_unused,
     check_claude_md,
     check_links,
@@ -222,13 +375,16 @@ class NegativeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for rel in ["AGENTS.md", "CLAUDE.md", "README.md"]:
-            shutil.copy2(REAL_ROOT / rel, self.root / rel)
         (self.root / "docs" / "specs").mkdir(parents=True)
-        shutil.copy2(
-            REAL_ROOT / "docs" / "specs" / "README.md",
-            self.root / "docs" / "specs" / "README.md",
-        )
+        for rel in [
+            "AGENTS.md",
+            "CLAUDE.md",
+            "README.md",
+            "docs/ARCHITECTURE.md",
+            "docs/GLOSSARY.md",
+            "docs/specs/README.md",
+        ]:
+            shutil.copy2(REAL_ROOT / rel, self.root / rel)
         shutil.copytree(
             REAL_ROOT / "app",
             self.root / "app",
@@ -259,9 +415,16 @@ class NegativeTests(unittest.TestCase):
         self.assertIn("docs/nope.md", problems[0])
 
     def test_broken_link_in_each_linked_file(self):
-        for rel in ["CLAUDE.md", "README.md", "docs/specs/README.md"]:
+        files = [
+            "CLAUDE.md",
+            "README.md",
+            "docs/ARCHITECTURE.md",
+            "docs/GLOSSARY.md",
+            "docs/specs/README.md",
+        ]
+        for rel in files:
             self.edit(rel, lambda t: t + "\n[x](missing-target.md)\n")
-        self.assertEqual(len(check_links(self.root)), 3)
+        self.assertEqual(len(check_links(self.root)), len(files))
 
     def test_external_and_anchor_links_are_ignored(self):
         self.edit("AGENTS.md", lambda t: t + "\n[a](https://example.com) [b](#top)\n")
@@ -285,25 +448,102 @@ class NegativeTests(unittest.TestCase):
         self.edit("AGENTS.md", lambda t: t.replace("hard-coded", "fixed"))
         self.assertTrue(any("hard-coded" in p for p in check_secret(self.root)))
 
-    def test_banned_secret_tokens(self):
-        for token in [
-            "SECRET_KEY",
-            "os.environ",
-            "getenv",
-            "environ",
-            ".env",
-            "BaseSettings",
-        ]:
-            with self.subTest(token=token):
-                shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
-                self.edit("AGENTS.md", lambda t: t + "\nSet " + token + " to configure it.\n")
-                self.assertTrue(
-                    any("banned secret token" in p for p in check_secret(self.root))
-                )
+    def test_banned_secret_tokens_in_each_doc(self):
+        for rel in SECRET_DOCS:
+            for token in [
+                "SECRET_KEY",
+                "os.environ",
+                "getenv",
+                "environ",
+                ".env",
+                "BaseSettings",
+            ]:
+                with self.subTest(doc=rel, token=token):
+                    for doc in SECRET_DOCS:
+                        shutil.copy2(REAL_ROOT / doc, self.root / doc)
+                    self.edit(rel, lambda t: t + "\nSet " + token + " to configure it.\n")
+                    problems = check_banned_tokens(self.root)
+                    # "os.environ" also trips the bare `environ` pattern.
+                    self.assertGreaterEqual(len(problems), 1)
+                    for problem in problems:
+                        self.assertTrue(problem.startswith(rel + " has banned secret token"))
 
     def test_secret_key_lowercase_and_environment_word_are_allowed(self):
-        self.edit("AGENTS.md", lambda t: t + "\nThe environment is not used for secret_key.\n")
+        for rel in SECRET_DOCS:
+            self.edit(rel, lambda t: t + "\nThe environment is not used for secret_key.\n")
         self.assertEqual(check_secret(self.root), [])
+        self.assertEqual(check_banned_tokens(self.root), [])
+
+    def test_module_whose_stem_is_in_prose_is_missing(self):
+        # "family" and "dashboard" are ordinary words the doc already uses.
+        for rel in ["app/routers/family.py", "app/routers/dashboard.py", "app/schemas_x.py"]:
+            (self.root / rel).write_text("", encoding="utf-8")
+        self.assertEqual(
+            modules_missing(self.root),
+            ["app/schemas_x.py", "app/routers/dashboard.py", "app/routers/family.py"],
+        )
+
+    def test_router_auth_missing_when_only_app_auth_is_named(self):
+        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace("app/routers/auth.py", "the auth router"))
+        self.assertEqual(modules_missing(self.root), ["app/routers/auth.py"])
+
+    def test_app_auth_missing_when_only_router_auth_is_named(self):
+        self.edit(
+            "docs/ARCHITECTURE.md",
+            lambda t: re.sub(r"(?<!routers/)app/auth\.py", "the auth helpers", t),
+        )
+        self.assertEqual(modules_missing(self.root), ["app/auth.py"])
+
+    def test_module_path_inside_longer_name_does_not_count(self):
+        (self.root / "app" / "extra.py").write_text("", encoding="utf-8")
+        self.edit("docs/ARCHITECTURE.md", lambda t: t + "\nSee `myapp/extra.py` and app/extra.pyc.\n")
+        self.assertEqual(modules_missing(self.root), ["app/extra.py"])
+
+    def test_model_named_only_in_prose_is_missing(self):
+        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace("`Spice`", "Spice"))
+        self.assertEqual(models_missing(self.root), ["Spice"])
+
+    def test_new_model_is_missing_until_backticked(self):
+        self.edit("app/models.py", lambda t: t + "\n\nclass Widget(Base):\n    pass\n")
+        self.assertEqual(models_missing(self.root), ["Widget"])
+        self.edit("docs/ARCHITECTURE.md", lambda t: t + "\nA Widget is a thing.\n")
+        self.assertEqual(models_missing(self.root), ["Widget"])
+        self.edit("docs/ARCHITECTURE.md", lambda t: t + "\nThe `Widget` model.\n")
+        self.assertEqual(models_missing(self.root), [])
+
+    def test_glossary_term_missing_while_word_is_in_another_entry(self):
+        self.edit("docs/GLOSSARY.md", lambda t: t.replace("### member\n", "").replace("### other\n", ""))
+        self.assertEqual(terms_missing(self.root), ["member", "other"])
+        self.assertIn("member", (self.root / "docs" / "GLOSSARY.md").read_text(encoding="utf-8"))
+
+    def test_glossary_every_term_is_checked(self):
+        for term in GLOSSARY_TERMS:
+            with self.subTest(term=term):
+                shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
+                self.edit(
+                    "docs/GLOSSARY.md",
+                    lambda t: re.sub(r"^### " + re.escape(term) + r"\n", "", t, flags=re.M),
+                )
+                self.assertEqual(terms_missing(self.root), [term])
+
+    def test_glossary_accepts_bold_lead_but_not_bold_in_prose(self):
+        self.edit("docs/GLOSSARY.md", lambda t: t.replace("### member\n", "**Member**: a user.\n"))
+        self.assertEqual(terms_missing(self.root), [])
+        self.edit("docs/GLOSSARY.md", lambda t: t.replace("**Member**: a user.\n", "Some **member** text.\n"))
+        self.assertEqual(terms_missing(self.root), ["member"])
+
+    def test_schemas_unused_line_removed_from_architecture(self):
+        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace("it is unused", "it is used"))
+        self.assertEqual(
+            check_architecture_schemas(self.root),
+            ["ARCHITECTURE.md has no line saying app/schemas.py is unused"],
+        )
+
+    def test_agents_without_doc_links(self):
+        self.edit("AGENTS.md", lambda t: t.replace("(docs/GLOSSARY.md)", "(docs/specs/README.md)"))
+        self.assertEqual(
+            check_agents_links_docs(self.root), ["AGENTS.md does not link docs/GLOSSARY.md"]
+        )
 
     def test_schemas_import_in_every_form(self):
         forms = [

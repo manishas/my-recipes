@@ -8,6 +8,7 @@ Entry file for agents working in my-recipes (Family Portal): a multi-tenant Fast
 - Test command: `python3 -m unittest discover -s tests -v` (standard library only; the tests read files and import no app code).
 - Logs go to `logs/app.log` (rotating file handler, `app/main.py:24-44`).
 - Specs and designs live in `docs/specs/` (see `docs/specs/README.md`).
+- How the parts fit: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Terms used in the code and UI: [docs/GLOSSARY.md](docs/GLOSSARY.md).
 
 ## Tenancy rule
 
