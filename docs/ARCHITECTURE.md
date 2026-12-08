@@ -22,7 +22,7 @@ Every module is listed by its full path. `app/auth.py` (password and session hel
 
 ## Request flow
 
-1. The browser submits a form or loads a page.
+1. The browser submits a form or loads a page; the FastAPI app in `app/main.py` passes the request to the matching router.
 2. The router function receives `Form` parameters and two dependencies: `Depends(get_db)` for a session and `Depends(require_family)` for the user.
 3. `require_family` reads `user_id` from the session cookie. No user raises `_LoginRequired` (redirect to `/login`). A user with no family raises `_FamilyRequired` (redirect to `/family`).
 4. The router queries SQLAlchemy with `current_user.family_id` in the filter.
@@ -57,7 +57,7 @@ The rule: every read or write of a top-level row filters by `current_user.family
 | Dashboard (`app/main.py`, route `/`) | Resolves the user by hand: opens its own session with `next(get_db())`, calls `get_current_user`, redirects when the user is missing or `family_id is None`, then filters recipes, events and task lists by `family_id`. |
 | `app/family.py` and `Event.member_colors` | Filter users by `family_id`. |
 
-Known gap: `assigned_to` in `app/routers/tasks.py` (add list and add item) accepts any integer user id and is not checked against the family. It is documented, not fixed.
+Known gap: the `assigned_to` exception is owned by the tenancy rule in [AGENTS.md](../AGENTS.md#tenancy-rule); it is not restated here.
 
 ## Tasks
 
@@ -69,7 +69,7 @@ Code: `app/routers/tasks.py` (prefix `/tasks`), `TaskList` and `TaskItem` in `ap
 - `POST /tasks/{id}/items/{item_id}/toggle` flips `is_completed`; `.../delete` removes an item.
 - `POST /tasks/{id}/delete` removes a list and its items.
 - `list_type` is a free string, default `shopping`; the UI offers `shopping`, `chores` and `other`. It is not validated.
-- `assigned_to` is an optional user id on a list or an item (see the gap under Tenancy).
+- `assigned_to` is an optional user id on a list or an item (see the known gap under Tenancy).
 
 ## Scraper pipeline
 

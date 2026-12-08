@@ -52,6 +52,23 @@ ARCHITECTURE_HEADINGS = [
     "Scraper pipeline",
 ]
 
+# The request flow in docs/ARCHITECTURE.md: list items under its heading,
+# each step naming its part, in this order (more steps may sit between).
+REQUEST_FLOW_STEPS = [
+    ("browser to the app in app/main.py", r"\bbrowser\b.*`app/main\.py`"),
+    ("router function", r"\brouter function\b"),
+    ("auth dependency require_family", r"`require_family`.*\bsession\b"),
+    ("SQLAlchemy query by family_id", r"\bSQLAlchemy\b.*`current_user\.family_id`"),
+    ("template response", r"`TemplateResponse`"),
+]
+
+# The assigned_to exception is owned by AGENTS.md's tenancy section. Another
+# doc naming `assigned_to` must not restate the exception in these words.
+ASSIGNEE_RESTATED_RE = (
+    r"not (?:\w+[- ])?checked|family[- ]checked|accepts any|any (?:integer )?user id"
+    r"|no family check|cross-family|isolat"
+)
+
 # The tenancy rule section of AGENTS.md: heading, then each rule as one
 # statement (whitespace folded), so scattered words do not satisfy it.
 TENANCY_HEADING = "Tenancy rule"
@@ -141,14 +158,21 @@ BANNED_SECRET_TOKENS = [
 CLAUDE_MD_MAX_LINES = 10
 CLAUDE_MD_MAX_CHARS = 1000
 
-LINK_RE = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-# A reference definition: `[label]: target`.
-REF_DEF_RE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*<?([^\s>]+)>?")
-# A reference use: `[text][label]`, `[label][]` or the shortcut `[label]`.
-REF_USE_RE = re.compile(r"\[([^\]\n]+)\]\[([^\]\n]*)\]")
-REF_SHORTCUT_RE = re.compile(r"\[([^\]\n]+)\](?![\[(:])")
+# The docs use inline links only. An inline link: its text may wrap onto the
+# next line and hold one level of brackets; the destination is bare or <...>,
+# with an optional title.
+LINK_RE = re.compile(
+    r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+    r"\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
+)
+# A reference definition line, `[label]:` (whatever follows, on this line or
+# the next). The docs may not use one: check_links reports it.
+REF_DEF_RE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:")
 CODE_SPAN_RE = re.compile(r"(`+)[^`\n]*?\1")
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
 def _read(root, rel):
@@ -156,42 +180,63 @@ def _read(root, rel):
 
 
 def _prose_lines(text):
-    """(lineno, line) for each line outside a fenced code block."""
-    in_fence = False
+    """(lineno, line) for each line a reader sees as prose: the one code-block
+    stripper every extraction (links, headings, sections, entries) goes through.
+    It drops fenced blocks opened by three or more backticks or tildes (closed
+    by the same character, at least as many) and indented code blocks (four
+    spaces or a tab after a blank line, outside a list)."""
+    fence = None  # (char, length) of the open fence
+    prev_blank = True
+    in_list = False
+    in_indented = False
     for lineno, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
+        if fence:
+            if re.match(r"^ {0,3}%s{%d,}\s*$" % (re.escape(fence[0]), fence[1]), line):
+                fence = None
+                prev_blank = False
             continue
-        if not in_fence:
-            yield lineno, line
+        m = FENCE_OPEN_RE.match(line)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = (m.group(1)[0], len(m.group(1)))
+            in_indented = False
+            continue
+        blank = not line.strip()
+        indented = line.startswith("    ") or line.startswith("\t")
+        if not blank and indented and not in_list and (prev_blank or in_indented):
+            in_indented = True
+            continue
+        if blank:
+            prev_blank = True
+        else:
+            in_indented = False
+            if LIST_ITEM_RE.match(line):
+                in_list = True
+            elif prev_blank and not indented:
+                in_list = False
+            prev_blank = False
+        yield lineno, line
 
 
-def _label(label):
-    return " ".join(label.lower().split())
+def _prose_text(text):
+    """The text with every code line blanked, so line numbers still hold."""
+    keep = dict(_prose_lines(text))
+    return "\n".join(keep.get(i, "") for i in range(1, len(text.splitlines()) + 1))
 
 
 def _link_targets(text):
-    """(lineno, target) of every link a reader sees: inline links, and reference
-    definitions that some `[text][label]` or `[label]` uses. Fenced blocks and
-    inline code spans are examples, not links; an unused definition renders
-    nothing."""
-    found = []
-    defs = {}
-    uses = set()
-    for lineno, line in _prose_lines(text):
-        m = REF_DEF_RE.match(line)
-        if m:
-            defs.setdefault(_label(m.group(1)), (lineno, m.group(2)))
-            continue
-        line = CODE_SPAN_RE.sub("", line)
-        found.extend((lineno, t) for t in LINK_RE.findall(line))
-        rest = LINK_RE.sub("", line)
-        for body, label in REF_USE_RE.findall(rest):
-            uses.add(_label(label or body))
-        rest = REF_USE_RE.sub("", rest)
-        uses.update(_label(label) for label in REF_SHORTCUT_RE.findall(rest))
-    found.extend(defs[label] for label in uses if label in defs)
-    return sorted(found)
+    """(lineno, target) of every inline link a reader sees. Code blocks and
+    inline code spans are examples, not links. Reference-style links are not
+    read here: check_links reports their definitions."""
+    prose = "\n".join(CODE_SPAN_RE.sub("", ln) for ln in _prose_text(text).split("\n"))
+    return [
+        (prose.count("\n", 0, m.start()) + 1, m.group(1) or m.group(2))
+        for m in LINK_RE.finditer(prose)
+    ]
+
+
+def _reference_definitions(text):
+    """(lineno, line) of each reference-style link definition outside code."""
+    return [(n, ln) for n, ln in _prose_lines(text) if REF_DEF_RE.match(ln)]
 
 
 def _relative_links(root, rel):
@@ -220,7 +265,7 @@ def _section(text, level, title):
     heading of the same or a higher level; None when there is no such heading."""
     body = None
     for _, line in _prose_lines(text):
-        m = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        m = HEADING_RE.match(line)
         if m and body is None:
             if len(m.group(1)) == level and m.group(2) == title:
                 body = []
@@ -244,7 +289,7 @@ def check_agents_phrases(root):
     path = Path(root) / "AGENTS.md"
     if not path.is_file():
         return []  # reported by check_files_exist
-    text = path.read_text(encoding="utf-8")
+    text = _prose_text(path.read_text(encoding="utf-8"))
     return [
         "AGENTS.md lacks required phrase: " + label
         for label, rx in AGENTS_PHRASES
@@ -319,13 +364,14 @@ def check_secret_owner(root):
         if rel == "AGENTS.md" or not (Path(root) / rel).is_file():
             continue
         pointers = 0
-        for line in _read(root, rel).splitlines():
+        prose = dict(_prose_lines(_read(root, rel)))
+        for lineno, line in enumerate(_read(root, rel).splitlines(), 1):
             if not re.search(r"\bsecret\b", line, re.I):
                 continue
             if re.search(r"hard-?coded|secret_key|literal|main\.py:\d", line, re.I) or "AGENTS.md" not in line:
                 problems.append("%s restates the session secret instead of pointing to AGENTS.md" % rel)
-            else:
-                pointers += 1
+            elif lineno in prose:
+                pointers += 1  # a pointer inside a code example points nowhere
         if rel == "docs/ARCHITECTURE.md" and not pointers:
             problems.append("%s does not point to AGENTS.md for the session secret" % rel)
     return problems
@@ -377,7 +423,7 @@ def check_schemas_unused(root):
     if agents.is_file():
         lines = [
             ln
-            for ln in agents.read_text(encoding="utf-8").splitlines()
+            for _, ln in _prose_lines(agents.read_text(encoding="utf-8"))
             if "app/schemas.py" in ln
         ]
         if not any(re.search(r"\bunused\b", ln) for ln in lines):
@@ -400,11 +446,18 @@ def check_claude_md(root):
 
 def check_links(root):
     """Every rendered link in LINK_FILES that points at the repo must name an
-    existing file (a directory does not count)."""
+    existing file (a directory does not count). The docs use inline links
+    only: a reference-style definition line is a problem in itself, whatever
+    follows it on that line or the next."""
     problems = []
     for rel in LINK_FILES:
         if not (Path(root) / rel).is_file():
             continue
+        for lineno, line in _reference_definitions(_read(root, rel)):
+            problems.append(
+                "%s:%d reference-style link definition (use an inline link): %s"
+                % (rel, lineno, line.strip())
+            )
         for lineno, target, resolved in _relative_links(root, rel):
             if not resolved.is_file():
                 problems.append("%s:%d broken link: %s" % (rel, lineno, target))
@@ -440,7 +493,7 @@ def check_specs_readme(root):
         return []
     text = path.read_text(encoding="utf-8")
     problems = []
-    intro = re.split(r"^## ", text, maxsplit=1, flags=re.M)[0]
+    intro = re.split(r"^## ", _prose_text(text), maxsplit=1, flags=re.M)[0]
     for label, rx in SPECS_INTRO:
         if not re.search(rx, intro):
             problems.append("docs/specs/README.md intro lacks: " + label)
@@ -473,7 +526,7 @@ def modules_missing(root):
     arch = Path(root) / "docs" / "ARCHITECTURE.md"
     if not arch.is_file():
         return []
-    text = arch.read_text(encoding="utf-8")
+    text = _prose_text(arch.read_text(encoding="utf-8"))
     missing = []
     for pattern in ("app/*.py", "app/routers/*.py"):
         for py in sorted(Path(root).glob(pattern)):
@@ -492,7 +545,7 @@ def models_missing(root):
     models = Path(root) / "app" / "models.py"
     if not arch.is_file() or not models.is_file():
         return []
-    text = arch.read_text(encoding="utf-8")
+    text = _prose_text(arch.read_text(encoding="utf-8"))
     tree = ast.parse(models.read_text(encoding="utf-8"), filename=str(models))
     names = [
         node.name
@@ -503,23 +556,35 @@ def models_missing(root):
     return [n for n in names if "`" + n + "`" not in text]
 
 
-HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
-BOLD_TERM_RE = re.compile(r"^\s*(?:[-*]\s+)?\*\*([^*\n]+?)\*\*")
+BOLD_TERM_RE = re.compile(r"^\s*(?:[-*]\s+)?\*\*([^*\n]+?)\*\*(.*)$")
+
+
+def _entry_name(name):
+    return name.strip().strip("`").rstrip(":").strip().lower()
+
+
+def _entries(text):
+    """{name: definition} of each glossary entry: a heading, or a leading bold
+    term, outside code. The definition is the prose after the bold term on its
+    line and every prose line up to the next entry."""
+    entries = {}
+    current = None
+    for _, line in _prose_lines(text):
+        h = HEADING_RE.match(line)
+        b = None if h else BOLD_TERM_RE.match(line)
+        if h or b:
+            current = _entry_name(h.group(2) if h else b.group(1))
+            rest = "" if h else b.group(2).lstrip(" :-")
+            entries.setdefault(current, [])
+            entries[current].append(rest)
+            continue
+        if current is not None:
+            entries[current].append(line)
+    return {name: " ".join(" ".join(lines).split()) for name, lines in entries.items()}
 
 
 def _entry_names(text):
-    names = set()
-    in_fence = False
-    for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        m = HEADING_RE.match(line) or BOLD_TERM_RE.match(line)
-        if m:
-            names.add(m.group(1).strip().strip("`").rstrip(":").strip().lower())
-    return names
+    return set(_entries(text))
 
 
 def terms_missing(root):
@@ -530,6 +595,15 @@ def terms_missing(root):
         return []
     names = _entry_names(path.read_text(encoding="utf-8"))
     return [t for t in GLOSSARY_TERMS if t not in names]
+
+
+def terms_undefined(root):
+    """Glossary terms whose entry exists but holds no definition text."""
+    path = Path(root) / "docs" / "GLOSSARY.md"
+    if not path.is_file():
+        return []
+    entries = _entries(path.read_text(encoding="utf-8"))
+    return [t for t in GLOSSARY_TERMS if t in entries and not re.search(r"\w", entries[t])]
 
 
 def check_modules(root):
@@ -543,7 +617,97 @@ def check_models(root):
 
 
 def check_glossary(root):
-    return ["GLOSSARY.md has no entry for term: " + t for t in terms_missing(root)]
+    return [
+        "GLOSSARY.md has no entry for term: " + t for t in terms_missing(root)
+    ] + [
+        "GLOSSARY.md entry has no definition: " + t for t in terms_undefined(root)
+    ]
+
+
+def _list_items(body):
+    """Text of each top-level list item (bulleted or numbered) in a section
+    body; its continuation lines are folded in, a blank line ends it."""
+    items = []
+    open_item = False
+    for line in body.splitlines():
+        if LIST_ITEM_RE.match(line):
+            items.append(LIST_ITEM_RE.sub("", line, count=1))
+            open_item = True
+        elif open_item and line.strip():
+            items[-1] += " " + line.strip()
+        else:
+            open_item = False
+    return [" ".join(i.split()) for i in items]
+
+
+def check_architecture_sections(root):
+    """Each required heading holds prose, and the request flow is a list of
+    steps naming the parts in flow order (a heading alone is not content)."""
+    path = Path(root) / "docs" / "ARCHITECTURE.md"
+    if not path.is_file():
+        return []
+    text = path.read_text(encoding="utf-8")
+    problems = []
+    for h in ARCHITECTURE_HEADINGS:
+        body = _section(text, 2, h)
+        if body is not None and not re.search(r"\w", body):
+            problems.append("ARCHITECTURE.md '## %s' section is empty" % h)
+    body = _section(text, 2, "Request flow")
+    if body is None:
+        return problems  # reported by check_architecture_headings
+    items = _list_items(body)
+    if len(items) < len(REQUEST_FLOW_STEPS):
+        problems.append(
+            "ARCHITECTURE.md request flow has %d steps, needs at least %d"
+            % (len(items), len(REQUEST_FLOW_STEPS))
+        )
+        return problems
+    i = 0
+    for label, rx in REQUEST_FLOW_STEPS:
+        while i < len(items) and not re.search(rx, items[i]):
+            i += 1
+        if i == len(items):
+            problems.append("ARCHITECTURE.md request flow lacks step, in order: " + label)
+            return problems
+        i += 1
+    return problems
+
+
+def _points_to_agents(root, rel, line):
+    """True when `line` of `rel` has an inline link that resolves to AGENTS.md."""
+    want = Path(os.path.normpath(Path(root) / "AGENTS.md"))
+    for m in LINK_RE.finditer(line):
+        target = (m.group(1) or m.group(2)).split("#", 1)[0]
+        if target and not SCHEME_RE.match(target):
+            if Path(os.path.normpath((Path(root) / rel).parent / target)) == want:
+                return True
+    return False
+
+
+def check_assignee_owner(root):
+    """AGENTS.md's tenancy section owns the assigned_to exception. Another doc
+    may name the field, or point to AGENTS.md for the exception, but not
+    restate it; ARCHITECTURE.md must point to it."""
+    problems = []
+    for rel in SECRET_DOCS:
+        if rel == "AGENTS.md" or not (Path(root) / rel).is_file():
+            continue
+        pointed = False
+        prose = _prose_text(_read(root, rel))
+        for para in re.split(r"\n\s*\n", prose):
+            for line in re.split(r"\n(?=\s*(?:[-*+]|\d+[.)]|\|)\s)", para):
+                flat = " ".join(line.split())
+                if "assigned_to" not in flat:
+                    continue
+                if re.search(ASSIGNEE_RESTATED_RE, flat, re.I):
+                    problems.append(
+                        "%s restates the assigned_to exception instead of pointing to AGENTS.md" % rel
+                    )
+                if _points_to_agents(root, rel, flat):
+                    pointed = True
+        if rel == "docs/ARCHITECTURE.md" and not pointed:
+            problems.append("%s does not point to AGENTS.md for the assigned_to exception" % rel)
+    return problems
 
 
 def schemas_unused_line(root):
@@ -553,7 +717,7 @@ def schemas_unused_line(root):
         return True
     lines = [
         ln
-        for ln in arch.read_text(encoding="utf-8").splitlines()
+        for _, ln in _prose_lines(arch.read_text(encoding="utf-8"))
         if "app/schemas.py" in ln
     ]
     return any(re.search(r"\bunused\b", ln) for ln in lines)
@@ -590,6 +754,8 @@ CHECKS = [
     check_agents_tenancy_rule,
     check_specs_readme,
     check_architecture_headings,
+    check_architecture_sections,
+    check_assignee_owner,
     check_schemas_unused,
     check_claude_md,
     check_links,
@@ -670,21 +836,51 @@ class NegativeTests(unittest.TestCase):
         self.edit("AGENTS.md", lambda t: t + "\nSee [tasks][t].\n\n[t]: docs/gone.md\n")
         problems = check_links(self.root)
         self.assertEqual(len(problems), 1)
+        self.assertIn("reference-style link definition", problems[0])
         self.assertIn("docs/gone.md", problems[0])
+
+    def test_reference_definition_is_reported_in_every_form(self):
+        # Inline links only: a definition line is reported whatever follows
+        # it, so a wrapped destination cannot escape. Each form is one case.
+        forms = [
+            "See [a][ref].\n\n[ref]: missing.md\n",
+            "See [ref][].\n\n[ref]: missing.md\n",
+            "See [ref].\n\n[ref]: missing.md\n",
+            "See [a][REF].\n\n[ ref ]: missing.md\n",
+            "See [guide].\n\n[guide]:\n    docs/missing.md\n",
+            "See [guide].\n\n[guide]:\ndocs/missing.md \"title\"\n",
+            "See [g].\n\n   [g]: <missing.md> 'title'\n",
+            "[unused]: AGENTS.md\n",
+        ]
+        for form in forms:
+            with self.subTest(form=form):
+                shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
+                self.edit("docs/GLOSSARY.md", lambda t: t + "\n" + form)
+                problems = check_links(self.root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("reference-style link definition", problems[0])
+
+    def test_wrapped_reference_definition_to_missing_file_is_reported(self):
+        self.edit("AGENTS.md", lambda t: t + "\nSee [guide].\n\n[guide]:\n    docs/missing.md\n")
+        self.assertEqual(
+            [p.split(": ", 1)[0] for p in check_links(self.root)],
+            ["AGENTS.md:%d reference-style link definition (use an inline link)"
+             % (len(_read(REAL_ROOT, "AGENTS.md").splitlines()) + 4)],
+        )
 
     def test_reference_link_definition_is_checked_in_each_linked_file(self):
         for rel in LINK_FILES:
             self.edit(rel, lambda t: t + "\nSee [x][ref].\n\n[ref]: <missing-target.md> \"title\"\n")
         self.assertEqual(len(check_links(self.root)), len(LINK_FILES))
 
-    def test_reference_forms_are_checked(self):
+    def test_inline_link_forms_are_checked(self):
         forms = [
-            "See [a][ref].\n\n[ref]: missing.md\n",
-            "See [ref][].\n\n[ref]: missing.md\n",
-            "See [ref].\n\n[ref]: missing.md\n",
-            "See [a][REF].\n\n[ ref ]: missing.md\n",
             "See [a](./docs/../missing.md).\n",
             "See [a](missing.md#frag).\n",
+            "See [a](<missing file.md>).\n",
+            "See [a](missing.md 'title').\n",
+            "See [a link\nwrapped](missing.md).\n",
+            "See [a [nested] text](missing.md).\n",
         ]
         for form in forms:
             with self.subTest(form=form):
@@ -692,10 +888,10 @@ class NegativeTests(unittest.TestCase):
                 self.edit("docs/GLOSSARY.md", lambda t: t + "\n" + form)
                 self.assertEqual(len(check_links(self.root)), 1)
 
-    def test_unused_reference_definition_and_code_span_render_no_link(self):
+    def test_code_span_renders_no_link(self):
         self.edit(
             "docs/GLOSSARY.md",
-            lambda t: t + "\nWrite `[x](nope.md)` or `[y][z]`.\n\n[unused]: nope.md\n",
+            lambda t: t + "\nWrite `[x](nope.md)` or `[y][z]`.\n",
         )
         self.assertEqual(check_links(self.root), [])
 
@@ -731,12 +927,59 @@ class NegativeTests(unittest.TestCase):
             check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
         )
 
-    def test_readme_agents_link_by_reference_definition(self):
+    def test_readme_pointer_only_in_tilde_fenced_example(self):
+        self.edit(
+            "README.md",
+            lambda t: t.replace("[AGENTS.md](AGENTS.md)", "AGENTS.md")
+            + "\n~~~md\n[AGENTS.md](AGENTS.md)\n~~~\n",
+        )
+        self.assertEqual(
+            check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
+        )
+
+    def test_readme_pointer_only_in_any_code_block(self):
+        # Every code-block form the shared stripper must drop; each is the
+        # README's only AGENTS.md link.
+        blocks = [
+            "```md\n[AGENTS.md](AGENTS.md)\n```\n",
+            "~~~\n[AGENTS.md](AGENTS.md)\n~~~\n",
+            "````\n```\n[AGENTS.md](AGENTS.md)\n````\n",
+            "~~~~\n~~~\n[AGENTS.md](AGENTS.md)\n~~~~\n",
+            "\n    [AGENTS.md](AGENTS.md)\n",
+            "\n\t[AGENTS.md](AGENTS.md)\n",
+        ]
+        for block in blocks:
+            with self.subTest(block=block):
+                shutil.copy2(REAL_ROOT / "README.md", self.root / "README.md")
+                self.edit(
+                    "README.md",
+                    lambda t: t.replace("[AGENTS.md](AGENTS.md)", "AGENTS.md") + "\n" + block,
+                )
+                self.assertEqual(
+                    check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
+                )
+                self.assertEqual(check_links(self.root), [])
+
+    def test_shared_stripper_drops_code_for_every_extraction(self):
+        text = (
+            "# T\n\n## A\n\nprose [x](a.md)\n\n~~~\n## B\n[y](b.md)\n[r]: c.md\n~~~\n\n"
+            "    ## C\n    [z](d.md)\n\n- item\n\n    continued [w](e.md)\n"
+        )
+        self.assertEqual([t for _, t in _link_targets(text)], ["a.md", "e.md"])
+        self.assertEqual(_reference_definitions(text), [])
+        self.assertIsNone(_section(text, 2, "B"))
+        self.assertIsNone(_section(text, 2, "C"))
+        self.assertEqual(set(_entries(text)), {"t", "a"})
+
+    def test_readme_agents_link_by_reference_definition_is_reported(self):
         self.edit(
             "README.md",
             lambda t: t.replace("[AGENTS.md](AGENTS.md)", "[AGENTS.md][a]") + "\n[a]: AGENTS.md\n",
         )
-        self.assertEqual(check_readme_links_agents(self.root), [])
+        self.assertEqual(
+            check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
+        )
+        self.assertEqual(len(check_links(self.root)), 1)
 
     def test_readme_without_agents_link(self):
         self.edit("README.md", lambda t: t.replace("(AGENTS.md)", "(CLAUDE.md)"))
@@ -976,15 +1219,18 @@ class NegativeTests(unittest.TestCase):
             ["AGENTS.md does not link docs/ARCHITECTURE.md", "AGENTS.md does not link docs/GLOSSARY.md"],
         )
 
-    def test_agents_doc_links_by_reference_definition_count(self):
+    def test_agents_doc_links_by_reference_definition_are_reported(self):
         def refs(t):
             t = t.replace("[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)", "[arch][a]")
             t = t.replace("[docs/GLOSSARY.md](docs/GLOSSARY.md)", "[gloss]")
             return t + "\n[a]: docs/ARCHITECTURE.md\n[gloss]: ./docs/GLOSSARY.md\n"
 
         self.edit("AGENTS.md", refs)
-        self.assertEqual(check_agents_links_docs(self.root), [])
-        self.assertEqual(check_links(self.root), [])
+        self.assertEqual(
+            check_agents_links_docs(self.root),
+            ["AGENTS.md does not link docs/ARCHITECTURE.md", "AGENTS.md does not link docs/GLOSSARY.md"],
+        )
+        self.assertEqual(len(check_links(self.root)), 2)
 
     def test_agents_doc_link_to_missing_target_is_not_a_link(self):
         (self.root / "docs" / "GLOSSARY.md").unlink()
@@ -1122,6 +1368,176 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(
             check_architecture_headings(self.root), ["ARCHITECTURE.md has no '## Tasks' heading"]
         )
+
+    def test_request_flow_steps_removed_while_heading_stays(self):
+        self.edit(
+            "docs/ARCHITECTURE.md",
+            lambda t: re.sub(r"(## Request flow\n\n)(?:\d\. .*\n)+", r"\1", t),
+        )
+        self.assertIsNotNone(_section(_read(self.root, "docs/ARCHITECTURE.md"), 2, "Request flow"))
+        self.assertEqual(check_architecture_headings(self.root), [])
+        self.assertEqual(
+            check_architecture_sections(self.root),
+            ["ARCHITECTURE.md request flow has 0 steps, needs at least 5"],
+        )
+
+    def test_each_request_flow_step_is_required(self):
+        lines = [
+            ln for ln in _section(_read(REAL_ROOT, "docs/ARCHITECTURE.md"), 2, "Request flow").splitlines()
+            if re.match(r"^\d\. ", ln)
+        ]
+        self.assertEqual(len(lines), 5)
+        for label, _ in REQUEST_FLOW_STEPS:
+            with self.subTest(step=label):
+                shutil.copy2(REAL_ROOT / "docs" / "ARCHITECTURE.md", self.root / "docs" / "ARCHITECTURE.md")
+                rx = dict(REQUEST_FLOW_STEPS)[label]
+                line = next(ln for ln in lines if re.search(rx, ln))
+                # Replace the step with a vague one, so the count still holds.
+                self.edit("docs/ARCHITECTURE.md", lambda t: t.replace(line, line[:3] + "Something happens."))
+                self.assertEqual(
+                    check_architecture_sections(self.root),
+                    ["ARCHITECTURE.md request flow lacks step, in order: " + label],
+                )
+
+    def test_request_flow_steps_out_of_order(self):
+        def swap(t):
+            body = _section(t, 2, "Request flow")
+            steps = [ln for ln in body.splitlines() if re.match(r"^\d\. ", ln)]
+            return t.replace(steps[3] + "\n" + steps[4], steps[4] + "\n" + steps[3])
+
+        self.edit("docs/ARCHITECTURE.md", swap)
+        self.assertEqual(
+            check_architecture_sections(self.root),
+            ["ARCHITECTURE.md request flow lacks step, in order: template response"],
+        )
+
+    def test_request_flow_steps_only_in_code_block(self):
+        self.edit(
+            "docs/ARCHITECTURE.md",
+            lambda t: re.sub(r"(## Request flow\n\n)((?:\d\. .*\n)+)", r"\1~~~\n\2~~~\n", t),
+        )
+        self.assertEqual(
+            check_architecture_sections(self.root),
+            ["ARCHITECTURE.md request flow has 0 steps, needs at least 5"],
+        )
+
+    def test_every_architecture_section_must_hold_content(self):
+        for h in ARCHITECTURE_HEADINGS:
+            with self.subTest(heading=h):
+                shutil.copy2(REAL_ROOT / "docs" / "ARCHITECTURE.md", self.root / "docs" / "ARCHITECTURE.md")
+                self.edit(
+                    "docs/ARCHITECTURE.md",
+                    lambda t: re.sub(
+                        r"(^## " + re.escape(h) + r"\n).*?(?=^## |\Z)", r"\1\n", t, flags=re.M | re.S
+                    ),
+                )
+                problems = check_architecture_sections(self.root)
+                self.assertIn("ARCHITECTURE.md '## %s' section is empty" % h, problems)
+
+    def test_assignee_exception_restated_in_architecture(self):
+        self.edit(
+            "docs/ARCHITECTURE.md",
+            lambda t: t + "\nKnown gap: `assigned_to` accepts any integer user id and is not checked against the family.\n",
+        )
+        self.assertEqual(
+            check_assignee_owner(self.root),
+            ["docs/ARCHITECTURE.md restates the assigned_to exception instead of pointing to AGENTS.md"],
+        )
+
+    def test_assignee_exception_restated_in_each_other_doc(self):
+        phrasings = [
+            "`assigned_to` is not family-checked.",
+            "`assigned_to` accepts any user id.",
+            "`assigned_to` has no family check.",
+            "`assigned_to` can be a cross-family user.",
+            "`assigned_to` is not\nchecked against the family.",
+        ]
+        for rel in ["docs/ARCHITECTURE.md", "docs/GLOSSARY.md", "docs/specs/README.md"]:
+            for text in phrasings:
+                with self.subTest(doc=rel, text=text):
+                    shutil.copy2(REAL_ROOT / rel, self.root / rel)
+                    self.edit(rel, lambda t: t + "\n" + text + "\n")
+                    self.assertIn(
+                        "%s restates the assigned_to exception instead of pointing to AGENTS.md" % rel,
+                        check_assignee_owner(self.root),
+                    )
+
+    def test_architecture_without_assignee_pointer(self):
+        self.edit(
+            "docs/ARCHITECTURE.md",
+            lambda t: t.replace("[AGENTS.md](../AGENTS.md#tenancy-rule)", "AGENTS.md"),
+        )
+        self.assertEqual(
+            check_assignee_owner(self.root),
+            ["docs/ARCHITECTURE.md does not point to AGENTS.md for the assigned_to exception"],
+        )
+
+    def test_glossary_definition_removed_while_heading_stays(self):
+        self.edit(
+            "docs/GLOSSARY.md",
+            lambda t: re.sub(r"(### family\n)\n.*?\n(?=\n### )", r"\1", t, flags=re.S),
+        )
+        text = _read(self.root, "docs/GLOSSARY.md")
+        self.assertIn("### family\n\n### member\n", text)
+        self.assertEqual(terms_missing(self.root), [])
+        self.assertEqual(
+            check_glossary(self.root), ["GLOSSARY.md entry has no definition: family"]
+        )
+
+    def test_glossary_every_definition_is_checked(self):
+        for term in GLOSSARY_TERMS:
+            with self.subTest(term=term):
+                shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
+                self.edit(
+                    "docs/GLOSSARY.md",
+                    lambda t: re.sub(
+                        r"(^### " + re.escape(term) + r"\n).*?(?=^### |\Z)", r"\1\n", t, flags=re.M | re.S
+                    ),
+                )
+                self.assertEqual(terms_undefined(self.root), [term])
+
+    def test_glossary_definition_only_in_code_block_or_bold_lead_is_empty(self):
+        self.edit(
+            "docs/GLOSSARY.md",
+            lambda t: re.sub(
+                r"(### family\n)\n(.*?)\n(?=\n### )", r"\1\n~~~\n\2\n~~~\n", t, flags=re.S
+            ),
+        )
+        self.assertEqual(terms_undefined(self.root), ["family"])
+        self.edit("docs/GLOSSARY.md", lambda t: t.replace("### member\n", "**member**:\n"))
+        self.edit(
+            "docs/GLOSSARY.md",
+            lambda t: re.sub(r"(\*\*member\*\*:\n)\n.*?\n(?=\n### )", r"\1", t, flags=re.S),
+        )
+        self.assertEqual(terms_undefined(self.root), ["family", "member"])
+        self.edit("docs/GLOSSARY.md", lambda t: t.replace("**member**:\n", "**member**: a user of the family.\n"))
+        self.assertEqual(terms_undefined(self.root), ["family"])
+
+    def test_required_text_only_in_code_block_does_not_count(self):
+        # Every extraction goes through the shared stripper: a required fact
+        # moved into a ~~~ example is reported by its own check.
+        cases = [
+            ("docs/ARCHITECTURE.md", "`app/scraper.py`", check_modules, "app/scraper.py"),
+            ("docs/ARCHITECTURE.md", "`Spice`", check_models, "Spice"),
+            ("AGENTS.md", "logs/app.log", check_agents_phrases, "logs/app.log"),
+            ("AGENTS.md", "app/schemas.py", check_schemas_unused, "schemas.py"),
+            ("docs/ARCHITECTURE.md", "app/schemas.py", check_architecture_schemas, "schemas.py"),
+            ("docs/specs/README.md", "`docs/specs/`", check_specs_readme, "docs/specs/"),
+            ("docs/ARCHITECTURE.md", "covered in `AGENTS.md`", check_secret_owner, "session secret"),
+        ]
+        for rel, needle, check, expect in cases:
+            with self.subTest(doc=rel, needle=needle):
+                shutil.copy2(REAL_ROOT / rel, self.root / rel)
+                lines = [ln for ln in _read(self.root, rel).splitlines() if needle in ln]
+                self.assertTrue(lines)
+
+                def move(t):
+                    for ln in lines:
+                        t = t.replace(ln + "\n", "")
+                    return t + "\n~~~\n" + "\n".join(lines) + "\n~~~\n"
+
+                self.edit(rel, move)
+                self.assertTrue(any(expect in p for p in check(self.root)), check(self.root))
 
     def test_overlong_claude_md(self):
         self.edit("CLAUDE.md", lambda t: t + "\n" + "A copied rule line.\n" * 20)
