@@ -59,3 +59,7 @@ Then open [http://localhost:8000](http://localhost:8000) in your browser.
 - **Auth:** passlib + bcrypt, Starlette SessionMiddleware
 - **Frontend:** Jinja2 templates, vanilla CSS/JS
 - **Scraping:** recipe-scrapers library + BeautifulSoup JSON-LD fallback
+
+## For contributors
+
+Working on the code (or as an agent)? Read [AGENTS.md](AGENTS.md) first: it has the tenancy rule, schema-change rule, how to test, and where specs live ([docs/specs/README.md](docs/specs/README.md)).
