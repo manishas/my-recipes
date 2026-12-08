@@ -6,7 +6,7 @@ my-recipes (Family Portal) is a server-rendered FastAPI app over SQLite. Each fa
 
 Every module is listed by its full path. `app/auth.py` (password and session helpers) and `app/routers/auth.py` (the login routes) are two different files.
 
-- `app/main.py`: creates the FastAPI app, adds `SessionMiddleware`, mounts `/static`, includes the routers in this order: auth, family_routes, recipes, calendar, tasks. It sets up rotating logs in `logs/app.log`, calls `Base.metadata.create_all` at startup, turns `_LoginRequired` into a redirect to `/login` and `_FamilyRequired` into a redirect to `/family`, and serves the dashboard at `/`. The session secret is hard-coded in the middleware call (`app/main.py:52`).
+- `app/main.py`: creates the FastAPI app, adds `SessionMiddleware`, mounts `/static`, includes the routers in this order: auth, family_routes, recipes, calendar, tasks. It sets up rotating logs in `logs/app.log`, calls `Base.metadata.create_all` at startup, turns `_LoginRequired` into a redirect to `/login` and `_FamilyRequired` into a redirect to `/family`, and serves the dashboard at `/`. The session secret is covered in `AGENTS.md`, not here; `tests/test_agent_docs.py` checks that note against `app/main.py`.
 - `app/database.py`: the SQLite engine (`sqlite:///./recipes.db`, relative to the working directory), `SessionLocal`, `Base` and the `get_db` dependency.
 - `app/auth.py`: bcrypt hashing, `get_current_user` (reads `user_id` from the session), `require_login` and `require_family`.
 - `app/family.py`: `get_family_members`, `get_family_names` and `get_member_color`, all keyed by `family_id`. Each opens its own `SessionLocal`.
@@ -45,12 +45,12 @@ Only top-level content tables carry `family_id`. Child tables are scoped through
 
 ## Tenancy
 
-The rule: every read or write of a top-level row filters by `current_user.family_id`. Child rows are reached only after their parent is loaded with that filter. The table says how each part holds to it.
+The rule: every read or write of a top-level row filters by `current_user.family_id`. Child rows are reached only after their parent is loaded with that filter. An insert has no row to filter, so it sets `family_id=current_user.family_id` on the new row instead (recipe add, event add and task list add do this). The table says how each part holds to it.
 
 | Part | How it is scoped |
 | --- | --- |
 | `app/routers/recipes.py` | `require_family`. List, add (duplicate check and create), view, update image, edit and delete all filter `Recipe.family_id`. |
-| `app/routers/calendar.py` | `require_family`. Month, day, add, edit and delete filter `Event.family_id`. The member filter is a substring match on the name string. |
+| `app/routers/calendar.py` | `require_family`. Month, day, edit and delete filter `Event.family_id`. Add is an insert, not a query: it sets `family_id=current_user.family_id` on the new `Event`, and a create route must do the same. The member filter is a substring match on the name string. |
 | `app/routers/tasks.py` | `require_family`. Lists filter `TaskList.family_id`. Items are queried by `task_list_id` only after the list is loaded with the family filter. The member list filters `User.family_id`. |
 | `app/routers/family_routes.py` | Uses `get_current_user`, not `require_family`, because it serves users who have no family yet. View and leave use the user's own `family_id`. Join looks a family up by invite code: the one intended cross-family lookup. |
 | `app/routers/auth.py` | Looks users up globally by username or email: no tenant exists yet at login or register. |
