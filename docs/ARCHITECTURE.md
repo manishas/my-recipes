@@ -23,12 +23,12 @@ Every module is listed by its full path. `app/auth.py` (password and session hel
 ## Request flow
 
 1. The browser submits a form or loads a page; the FastAPI app in `app/main.py` passes the request to the matching router.
-2. The router function receives `Form` parameters and two dependencies: `Depends(get_db)` for a session and `Depends(require_family)` for the user.
+2. On a family-scoped route (every route in `app/routers/recipes.py`, `app/routers/calendar.py` and `app/routers/tasks.py`), the router function takes `Depends(get_db)` for a session and `Depends(require_family)` for the user, plus `Form` parameters only when it reads a submitted form (for example, `GET /tasks` takes none).
 3. `require_family` reads `user_id` from the session cookie. No user raises `_LoginRequired` (redirect to `/login`). A user with no family raises `_FamilyRequired` (redirect to `/family`).
 4. The router queries SQLAlchemy with `current_user.family_id` in the filter.
 5. It returns a `TemplateResponse`, or a 303 redirect, often with a `?message=` text.
 
-The dashboard (`/`) does not use these dependencies. See Tenancy.
+Not every route is family-scoped. Three parts do not use `require_family`, because they serve users who are not signed in or have no family yet, and a new login, register or onboarding route must not require it either. `app/routers/auth.py` has no user dependency: `GET /login`, `GET /register` and `GET /logout` read the session directly and take no `get_db`, and `POST /login` and `POST /register` take `Form` parameters and `Depends(get_db)` only. `app/routers/family_routes.py` takes `Depends(get_db)` and calls `get_current_user` in the function body, so a signed-in user with no family can view, create or join one. The dashboard (`/` in `app/main.py`) resolves the user by hand. See Tenancy for how each part is scoped.
 
 ## Data model
 

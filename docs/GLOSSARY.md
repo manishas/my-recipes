@@ -4,7 +4,7 @@ Terms as this codebase uses them. Each entry is one heading holding the bare ter
 
 ### family
 
-The tenant. One row in the `families` table (`Family`, `app/models.py:12`). All recipes, events and task lists belong to one family through `family_id`, and every query filters by it.
+The tenant. One row in the `families` table (`Family`, `app/models.py:12`). Recipes, events and task lists carry a `family_id` naming their family. How queries are scoped to it is owned by the tenancy rule in [AGENTS.md](../AGENTS.md#tenancy-rule).
 
 ### member
 
@@ -12,7 +12,7 @@ A `User` whose `family_id` is that family's id (`User`, `app/models.py:26`). A u
 
 ### invite code
 
-The short random string on `Family.invite_code`, generated when a family is created (`app/routers/family_routes.py`). A user joins a family by submitting it. This is the one intended lookup across families.
+The short random string on `Family.invite_code`, generated when a family is created (`app/routers/family_routes.py`). A user joins a family by submitting it. Which lookups may cross families is owned by the tenancy rule in [AGENTS.md](../AGENTS.md#tenancy-rule).
 
 ### tools
 
@@ -40,7 +40,7 @@ A `TaskItem` (`task_items` table): one line on a task list, with `text`, `is_com
 
 ### list_type
 
-`TaskList.list_type`: a free string with no validation, defaulting to `shopping`. The task page offers three values: `shopping`, `chores` and `other`.
+`TaskList.list_type`: a free string with no validation, defaulting to `shopping`. The task page offers `shopping`, `chores` and `other`.
 
 ### shopping
 

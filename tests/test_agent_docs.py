@@ -199,6 +199,9 @@ INLINE_REJECTS = [
     ("raw HTML or autolink", re.compile(r"<[A-Za-z/!?]")),
     ("reference link", re.compile(r"\]\[")),
     ("reference definition", re.compile(r"\]:")),
+    # An image renders no link an agent can follow, so `![...](...)` never
+    # counts as one: it is outside the subset.
+    ("image", re.compile(r"!\[")),
 ]
 # Every `](` must open a simple destination: no whitespace, parentheses,
 # angle brackets or quotes, then `)`. Anything else is reported, never
@@ -466,27 +469,51 @@ def _imports_schemas(tree):
     return False
 
 
+# Directories that hold no repo code (tooling, installed packages, caches).
+NON_REPO_DIRS = {".git", "__pycache__", "venv", ".venv", "node_modules", "site-packages", ".tox"}
+
+
+def _repo_python_files(root):
+    """Every *.py in the repo (app, tests, scripts, anywhere), outside NON_REPO_DIRS."""
+    root = Path(root)
+    return sorted(
+        py
+        for py in root.rglob("*.py")
+        if not NON_REPO_DIRS.intersection(py.relative_to(root).parts[:-1])
+    )
+
+
+# The note must state, on one prose line naming app/schemas.py, that nothing
+# imports it and that it is unused, and must not negate either.
+SCHEMAS_UNUSED_RE = re.compile(r"\bnothing imports\b.*\bit is unused\.?$")
+SCHEMAS_NEGATION_RE = re.compile(r"\b(?:no longer|not|never|formerly|used to|was|now)\b|n't", re.I)
+
+
+def _says_schemas_unused(text):
+    """True when a prose line names app/schemas.py and affirms it is unused."""
+    return any(
+        "app/schemas.py" in ln
+        and SCHEMAS_UNUSED_RE.search(ln)
+        and not SCHEMAS_NEGATION_RE.search(ln)
+        for _, ln in _prose_lines(text)
+    )
+
+
 def check_schemas_unused(root):
-    app = Path(root) / "app"
+    """No Python file anywhere in the repo imports schemas, and AGENTS.md says
+    app/schemas.py is unused."""
     problems = []
-    if app.is_dir():
-        for py in sorted(app.rglob("*.py")):
-            try:
-                tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
-            except SyntaxError as exc:
-                problems.append("cannot parse %s: %s" % (py.relative_to(root), exc))
-                continue
-            if _imports_schemas(tree):
-                problems.append("%s imports schemas" % py.relative_to(root))
+    for py in _repo_python_files(root):
+        try:
+            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        except SyntaxError as exc:
+            problems.append("cannot parse %s: %s" % (py.relative_to(root).as_posix(), exc))
+            continue
+        if _imports_schemas(tree):
+            problems.append("%s imports schemas" % py.relative_to(root).as_posix())
     agents = Path(root) / "AGENTS.md"
-    if agents.is_file():
-        lines = [
-            ln
-            for _, ln in _prose_lines(agents.read_text(encoding="utf-8"))
-            if "app/schemas.py" in ln
-        ]
-        if not any(re.search(r"\bunused\b", ln) for ln in lines):
-            problems.append("AGENTS.md has no line saying app/schemas.py is unused")
+    if agents.is_file() and not _says_schemas_unused(agents.read_text(encoding="utf-8")):
+        problems.append("AGENTS.md has no line saying app/schemas.py is unused")
     return problems
 
 
@@ -584,7 +611,9 @@ def check_architecture_headings(root):
 def modules_missing(root):
     """Modules found by globbing app/*.py and app/routers/*.py that the
     architecture doc does not name by exact path (so app/auth.py does not
-    cover app/routers/auth.py, and a common-word stem in prose covers nothing)."""
+    cover app/routers/auth.py, and a common-word stem in prose covers nothing).
+    A package initializer (__init__.py) is skipped only while it holds no code:
+    once it holds any, it is a module like the others and must be named."""
     arch = Path(root) / "docs" / "ARCHITECTURE.md"
     if not arch.is_file():
         return []
@@ -592,7 +621,7 @@ def modules_missing(root):
     missing = []
     for pattern in ("app/*.py", "app/routers/*.py"):
         for py in sorted(Path(root).glob(pattern)):
-            if py.name == "__init__.py":
+            if py.name == "__init__.py" and not py.read_text(encoding="utf-8").strip():
                 continue
             rel = py.relative_to(root).as_posix()
             if not re.search(r"(?<![\w/.~-])" + re.escape(rel) + r"(?![\w~-]|\.\w)", text):
@@ -765,16 +794,11 @@ def check_assignee_owner(root):
 
 
 def schemas_unused_line(root):
-    """True when a line of ARCHITECTURE.md names app/schemas.py and says unused."""
+    """True when a line of ARCHITECTURE.md names app/schemas.py and affirms unused."""
     arch = Path(root) / "docs" / "ARCHITECTURE.md"
     if not arch.is_file():
         return True
-    lines = [
-        ln
-        for _, ln in _prose_lines(arch.read_text(encoding="utf-8"))
-        if "app/schemas.py" in ln
-    ]
-    return any(re.search(r"\bunused\b", ln) for ln in lines)
+    return _says_schemas_unused(arch.read_text(encoding="utf-8"))
 
 
 def check_architecture_schemas(root):
@@ -1070,6 +1094,7 @@ class NegativeTests(unittest.TestCase):
             ("raw HTML or autolink", "<!-- [AGENTS.md](AGENTS.md) -->\n"),
             ("backslash escape", "See \\[AGENTS.md](AGENTS.md).\n"),
             ("stray backtick", "See `[AGENTS.md](AGENTS.md).\n"),
+            ("image", "See ![AGENTS.md](AGENTS.md).\n"),
             ("non-simple link destination", "See [AGENTS.md](AGENTS.md \"t\").\n"),
             ("line kind outside the subset", "#Heading without a space\n"),
         ]
@@ -1248,6 +1273,18 @@ class NegativeTests(unittest.TestCase):
         self.edit("docs/ARCHITECTURE.md", lambda t: t.replace("app/routers/auth.py", "the auth router"))
         self.assertEqual(modules_missing(self.root), ["app/routers/auth.py"])
 
+    def test_package_initializer_with_code_is_missing_until_named(self):
+        for rel in ["app/__init__.py", "app/routers/__init__.py"]:
+            with self.subTest(rel=rel):
+                shutil.copy2(REAL_ROOT / rel, self.root / rel)
+                shutil.copy2(REAL_ROOT / "docs" / "ARCHITECTURE.md", self.root / "docs" / "ARCHITECTURE.md")
+                self.assertEqual(modules_missing(self.root), [])
+                self.edit(rel, lambda t: t + "from fastapi import APIRouter\nrouter = APIRouter()\n")
+                self.assertEqual(modules_missing(self.root), [rel])
+                self.edit("docs/ARCHITECTURE.md", lambda t: t + "\n`" + rel + "`: sets up the router.\n")
+                self.assertEqual(modules_missing(self.root), [])
+                shutil.copy2(REAL_ROOT / rel, self.root / rel)
+
     def test_app_auth_missing_when_only_router_auth_is_named(self):
         self.edit(
             "docs/ARCHITECTURE.md",
@@ -1353,6 +1390,18 @@ class NegativeTests(unittest.TestCase):
         )
         self.assertEqual(len(check_subset(self.root)), 3)
 
+    def test_agents_doc_links_as_images_are_reported(self):
+        # A leading `!` renders an image, not a link an agent can follow.
+        for target in AGENTS_LINKS:
+            with self.subTest(target=target):
+                shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
+                link = "[%s](%s)" % (target, target)
+                self.edit("AGENTS.md", lambda t: t.replace(link, "!" + link))
+                self.assertEqual(check_agents_links_docs(self.root), ["AGENTS.md does not link " + target])
+                problems = check_subset(self.root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("(image)", problems[0])
+
     def test_agents_doc_link_to_missing_target_is_not_a_link(self):
         (self.root / "docs" / "GLOSSARY.md").unlink()
         self.assertEqual(
@@ -1391,6 +1440,52 @@ class NegativeTests(unittest.TestCase):
                 self.assertEqual(problems, ["app/routers/zz_probe.py imports schemas"])
         target.write_text("from app.models import Recipe\nimport app.main\n", encoding="utf-8")
         self.assertEqual(check_schemas_unused(self.root), [])
+
+    def test_schemas_import_outside_app_is_reported(self):
+        # Tests, scripts and top-level files count: the docs say nothing imports it.
+        for rel in ["tests/test_zz_probe.py", "scripts/zz_probe.py", "zz_probe.py", "tests/sub/zz.py"]:
+            with self.subTest(rel=rel):
+                target = self.root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("from app.schemas import X\n", encoding="utf-8")
+                self.assertEqual(check_schemas_unused(self.root), [rel + " imports schemas"])
+                target.unlink()
+        # Installed packages and caches are not repo code.
+        for rel in [".venv/lib/x.py", "venv/x.py", "node_modules/x.py"]:
+            with self.subTest(rel=rel):
+                target = self.root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("from app.schemas import X\n", encoding="utf-8")
+                self.assertEqual(check_schemas_unused(self.root), [])
+                target.unlink()
+
+    def test_schemas_note_saying_used_is_reported_in_both_docs(self):
+        # Each rewording keeps `app/schemas.py` and the word `unused` (or the
+        # whole phrase) yet says the module is used: none may pass.
+        rewordings = [
+            ("it is unused", "it is no longer unused"),
+            ("it is unused", "it is not unused"),
+            ("it is unused", "it was unused"),
+            ("it is unused", "it isn't unused"),
+            ("it is unused", "it is never unused"),
+            ("it is unused", "it is unused. Now app/main.py uses it"),
+            ("nothing imports", "app/main.py imports"),
+            ("it is unused", "it is unused but app/main.py imports it"),
+        ]
+        cases = [
+            ("AGENTS.md", check_schemas_unused, "AGENTS.md has no line saying app/schemas.py is unused"),
+            (
+                "docs/ARCHITECTURE.md",
+                check_architecture_schemas,
+                "ARCHITECTURE.md has no line saying app/schemas.py is unused",
+            ),
+        ]
+        for rel, check, expected in cases:
+            for old, new in rewordings:
+                with self.subTest(doc=rel, new=new):
+                    shutil.copy2(REAL_ROOT / rel, self.root / rel)
+                    self.edit(rel, lambda t: t.replace(old, new))
+                    self.assertEqual(check(self.root), [expected])
 
     def test_schemas_note_removed(self):
         self.edit("AGENTS.md", lambda t: t.replace("it is unused", "it is used"))

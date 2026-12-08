@@ -22,7 +22,12 @@ Every read or write of top-level tenant data (recipes, events, task lists) filte
 
 ## Schema changes
 
-`Base.metadata.create_all` (`app/main.py:71`, at startup) only creates tables that are missing. It never adds or alters a column. So a model change that adds or changes a column does not reach an existing `recipes.db` (SQLite, `sqlite:///./recipes.db` in the working directory, gitignored). Apply it by hand with `ALTER TABLE` on that file, and say so in the change. Deleting `recipes.db` to get a fresh schema loses every family's data: never do that to an existing database.
+`Base.metadata.create_all` (`app/main.py:71`, at startup) only creates tables that are missing. It never adds or alters a column. So a model change that adds or changes a column does not reach an existing `recipes.db` (SQLite, `sqlite:///./recipes.db` in the working directory, gitignored). Upgrade that file by hand, back it up first, and say in the change how to upgrade it.
+
+- Adding a column: `ALTER TABLE ... ADD COLUMN`, which SQLite runs in place. The new column must be nullable or have a default.
+- Changing a column (its type, nullability, default or foreign key): SQLite's `ALTER TABLE` cannot do this in place. Rebuild the table in one transaction: create the new table, copy the rows into it, drop the old table, then rename the new one to the old name.
+
+Deleting `recipes.db` to get a fresh schema loses every family's data: never do that to an existing database.
 
 ## Session secret
 
@@ -33,8 +38,8 @@ The session secret is hard-coded in `SessionMiddleware(secret_key=...)` at `app/
 Code: `app/routers/tasks.py` (prefix `/tasks`), models `TaskList` and `TaskItem` in `app/models.py`.
 
 - A `TaskList` is scoped by `family_id`. Its `TaskItem` rows are reached only through their list: load the list with the family filter first, then query items by `task_list_id`.
-- `list_type` is a free string, not validated (`app/routers/tasks.py:55`), defaulting to `shopping` (`app/models.py:207`). The UI offers `shopping`, `chores` and `other` (`app/templates/tasks.html`).
-- Each list and each item has an optional assignee, `assigned_to`, a user id. It is not family-checked (see the known gap above).
+- `list_type` is a free string, not validated (`app/routers/tasks.py:55`), defaulting to `shopping` (`app/models.py:207`). The UI offers `shopping`, `chores` and `other` (`app/templates/tasks.html`). `tests/test_agent_docs_owners.py` checks these values against those files.
+- Each list and each item has an optional assignee, `assigned_to`, a user id (see the known gap in the tenancy rule).
 
 ## Other notes
 
