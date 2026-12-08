@@ -1,6 +1,6 @@
 # Specs
 
-This folder is the home for specs and designs of my-recipes: one Markdown file per change that needs a written design.
+This folder, `docs/specs/`, is the home for specs and designs of my-recipes: one Markdown file per change that needs a written design.
 
 ## Naming
 

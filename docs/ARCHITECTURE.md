@@ -45,14 +45,14 @@ Only top-level content tables carry `family_id`. Child tables are scoped through
 
 ## Tenancy
 
-The rule: every read or write of a top-level row filters by `current_user.family_id`. Child rows are reached only after their parent is loaded with that filter. An insert has no row to filter, so it sets `family_id=current_user.family_id` on the new row instead (recipe add, event add and task list add do this). The table says how each part holds to it.
+The rule: every read or write of a top-level row filters by `current_user.family_id`. Child rows are reached only after their parent is loaded with that filter. An insert has no row to filter, so it assigns `family_id=current_user.family_id` to the new row instead (recipe add, event add and task list add do this). Reads, updates and deletes filter by it. The table says how each part holds to it.
 
 | Part | How it is scoped |
 | --- | --- |
-| `app/routers/recipes.py` | `require_family`. List, add (duplicate check and create), view, update image, edit and delete all filter `Recipe.family_id`. |
-| `app/routers/calendar.py` | `require_family`. Month, day, edit and delete filter `Event.family_id`. Add is an insert, not a query: it sets `family_id=current_user.family_id` on the new `Event`, and a create route must do the same. The member filter is a substring match on the name string. |
-| `app/routers/tasks.py` | `require_family`. Lists filter `TaskList.family_id`. Items are queried by `task_list_id` only after the list is loaded with the family filter. The member list filters `User.family_id`. |
-| `app/routers/family_routes.py` | Uses `get_current_user`, not `require_family`, because it serves users who have no family yet. View and leave use the user's own `family_id`. Join looks a family up by invite code: the one intended cross-family lookup. |
+| `app/routers/recipes.py` | `require_family`. List, the add duplicate check, view, update image, edit and delete filter `Recipe.family_id`. The add itself is an insert: it assigns `family_id=current_user.family_id` to the new `Recipe`, and its child rows follow the recipe. |
+| `app/routers/calendar.py` | `require_family`. Month, day, edit and delete filter `Event.family_id`. Add is an insert, not a query: it assigns `family_id=current_user.family_id` to the new `Event` (`app/routers/calendar.py:155-180`), and every create route must do the same. The member filter is a substring match on the name string. |
+| `app/routers/tasks.py` | `require_family`. Reads, updates and deletes of lists filter `TaskList.family_id`; add list is an insert that assigns `family_id=current_user.family_id` to the new `TaskList`. Items are added and queried by `task_list_id` only after the list is loaded with the family filter; a new `TaskItem` has no `family_id`. The member list filters `User.family_id`. |
+| `app/routers/family_routes.py` | Uses `get_current_user`, not `require_family`, because it serves users who have no family yet. View and leave use the user's own `family_id`; create inserts a `Family` and sets the user's `family_id` to it. Join looks a family up by invite code: the one intended cross-family lookup. |
 | `app/routers/auth.py` | Looks users up globally by username or email: no tenant exists yet at login or register. |
 | Dashboard (`app/main.py`, route `/`) | Resolves the user by hand: opens its own session with `next(get_db())`, calls `get_current_user`, redirects when the user is missing or `family_id is None`, then filters recipes, events and task lists by `family_id`. |
 | `app/family.py` and `Event.member_colors` | Filter users by `family_id`. |
@@ -76,7 +76,7 @@ Code: `app/routers/tasks.py` (prefix `/tasks`), `TaskList` and `TaskItem` in `ap
 `scrape_recipe(url)` in `app/scraper.py`:
 
 1. Fetch the page with `requests` (15 second timeout). A fetch failure raises `ScrapingError`.
-2. Primary: `recipe-scrapers` (`_scrape_with_recipe_scrapers`). Any error other than `ScrapingError` falls through.
-3. Fallback: BeautifulSoup reads the `application/ld+json` scripts (`_scrape_with_beautifulsoup`). If that fails too, `ScrapingError` says the page has no structured recipe data.
+2. Primary: `recipe-scrapers` (`_scrape_with_recipe_scrapers`). A `ScrapingError` from it (for example no title) is raised at once, with no fallback; any other error falls through.
+3. Fallback: BeautifulSoup reads the `application/ld+json` scripts (`_scrape_with_beautifulsoup`). A `ScrapingError` from it is raised as is; any other error becomes a `ScrapingError` saying the page may have no structured recipe data.
 4. Tools and spices are detected from the recipe text by `_extract_tools_and_spices`. It matches whole words against `KNOWN_TOOLS` and `KNOWN_SPICES`, longest name first.
-5. The result is a dict of title, url, description, image_url, servings, times, ingredients, directions, tools and spices. `app/routers/recipes.py` stores it as a `Recipe` with its child rows.
+5. The result is a dict of title, url, description, image_url, servings, prep_time, cook_time, total_time, ingredients, directions, tools, spices and nutrients. `app/routers/recipes.py` stores everything but the nutrients as a `Recipe` with its child rows.

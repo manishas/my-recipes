@@ -7,6 +7,7 @@ tests can run it against a broken copy of the tree.
 Run: python3 -m unittest discover -s tests -v
 """
 import ast
+import os
 import re
 import shutil
 import tempfile
@@ -51,20 +52,45 @@ ARCHITECTURE_HEADINGS = [
     "Scraper pipeline",
 ]
 
-# The tenancy rule section of AGENTS.md: heading, then each phrase in its body.
+# The tenancy rule section of AGENTS.md: heading, then each rule as one
+# statement (whitespace folded), so scattered words do not satisfy it.
 TENANCY_HEADING = "Tenancy rule"
-TENANCY_PHRASES = [
-    ("read or write", r"\bread or write\b"),
-    ("family_id", r"\bfamily_id\b"),
-    ("never by id alone", r"\bby id alone\b"),
+TENANCY_RULES = [
+    (
+        "rule statement",
+        r"every read or write of top-level tenant data[^.]*? filters by the signed-in user's `family_id`",
+    ),
+    ("no access by id alone", r"never read or write [^.]*? by id alone"),
+    (
+        "child rows through a filtered parent",
+        r"child rows[^.]*? carry no `family_id`[^.]*\. reach them only through a parent loaded with the family filter",
+    ),
+    (
+        "dashboard resolves the user by hand",
+        r"the dashboard \([^)]*\) resolves the user by hand: it calls `get_current_user` and checks `family_id is None`",
+    ),
+    (
+        "family routes use get_current_user",
+        r"the family routes \([^)]*\) use `get_current_user`, not `require_family`, because they serve users who have no family yet",
+    ),
+    (
+        "assigned_to gap",
+        r"known gap: `assigned_to`.*? accepts any user id and is not checked against the family",
+    ),
 ]
 
-# The specs README: what it must still say (home, naming convention).
+# The specs README: its intro says where specs live; its Naming section says
+# how files are named.
 SPECS_HEADING = "Naming"
-SPECS_PHRASES = [
+SPECS_INTRO = [
     ("home for specs", r"\bhome for specs and designs\b"),
-    ("file name pattern", r"YYYY-MM-DD-short-topic\.md"),
+    ("location docs/specs/", r"`docs/specs/`"),
 ]
+SPECS_NAMING = [
+    ("file name pattern", r"`YYYY-MM-DD-short-topic\.md`"),
+]
+
+SECRET_HEADING = "Session secret"
 
 AGENTS_LINKS = ["docs/ARCHITECTURE.md", "docs/GLOSSARY.md"]
 
@@ -108,6 +134,7 @@ BANNED_SECRET_TOKENS = [
     r"\bgetenv\b",
     r"\benviron\b",
     r"(?<!\w)\.env\b",  # also config/.env, ./.env; not os.environ
+    r"dotenv",  # python-dotenv, load_dotenv
     r"\bBaseSettings\b",
 ]
 
@@ -116,7 +143,12 @@ CLAUDE_MD_MAX_CHARS = 1000
 
 LINK_RE = re.compile(r"\[[^\]\n]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 # A reference definition: `[label]: target`.
-REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]\n]+\]:\s*<?([^\s>]+)>?")
+REF_DEF_RE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:\s*<?([^\s>]+)>?")
+# A reference use: `[text][label]`, `[label][]` or the shortcut `[label]`.
+REF_USE_RE = re.compile(r"\[([^\]\n]+)\]\[([^\]\n]*)\]")
+REF_SHORTCUT_RE = re.compile(r"\[([^\]\n]+)\](?![\[(:])")
+CODE_SPAN_RE = re.compile(r"(`+)[^`\n]*?\1")
+SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
 
 def _read(root, rel):
@@ -134,22 +166,53 @@ def _prose_lines(text):
             yield lineno, line
 
 
+def _label(label):
+    return " ".join(label.lower().split())
+
+
 def _link_targets(text):
-    """(lineno, target) of every inline link and reference definition that a
-    reader sees as a link: fenced examples do not count."""
+    """(lineno, target) of every link a reader sees: inline links, and reference
+    definitions that some `[text][label]` or `[label]` uses. Fenced blocks and
+    inline code spans are examples, not links; an unused definition renders
+    nothing."""
     found = []
+    defs = {}
+    uses = set()
     for lineno, line in _prose_lines(text):
-        found.extend((lineno, t) for t in LINK_RE.findall(line))
         m = REF_DEF_RE.match(line)
         if m:
-            found.append((lineno, m.group(1)))
-    return found
+            defs.setdefault(_label(m.group(1)), (lineno, m.group(2)))
+            continue
+        line = CODE_SPAN_RE.sub("", line)
+        found.extend((lineno, t) for t in LINK_RE.findall(line))
+        rest = LINK_RE.sub("", line)
+        for body, label in REF_USE_RE.findall(rest):
+            uses.add(_label(label or body))
+        rest = REF_USE_RE.sub("", rest)
+        uses.update(_label(label) for label in REF_SHORTCUT_RE.findall(rest))
+    found.extend(defs[label] for label in uses if label in defs)
+    return sorted(found)
 
 
-def _prose_targets(path):
-    """Link targets of a file, fragment removed, fences ignored."""
-    text = Path(path).read_text(encoding="utf-8")
-    return [t.split("#", 1)[0] for _, t in _link_targets(text)]
+def _relative_links(root, rel):
+    """(lineno, target, resolved path) of each link in `rel` that points into
+    the repo: external and anchor-only targets are skipped, `./` and `..`
+    are normalised, the fragment is dropped."""
+    path = Path(root) / rel
+    for lineno, target in _link_targets(path.read_text(encoding="utf-8")):
+        if SCHEME_RE.match(target) or target.startswith("#"):
+            continue
+        target = target.split("#", 1)[0]
+        if target:
+            yield lineno, target, Path(os.path.normpath(path.parent / target))
+
+
+def _links_file(root, rel, wanted):
+    """True when `rel` has a rendered link that resolves to the file `wanted`."""
+    want = Path(os.path.normpath(Path(root) / wanted))
+    return want.is_file() and any(
+        resolved == want for _, _, resolved in _relative_links(root, rel)
+    )
 
 
 def _section(text, level, title):
@@ -189,41 +252,82 @@ def check_agents_phrases(root):
     ]
 
 
-def _has_literal_secret(code):
-    """True when the code (comments and strings do not count) passes or assigns
-    a string literal as `secret_key`."""
+def _called_name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def _session_secret_lines(code):
+    """(first, last) line of the SessionMiddleware call that passes a string
+    literal as `secret_key`, read from the parsed code (a comment, a string or
+    another call does not count); None when there is no such call."""
     for node in ast.walk(ast.parse(code)):
-        value = None
-        if isinstance(node, ast.keyword) and node.arg == "secret_key":
-            value = node.value
-        elif isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "secret_key" for t in node.targets
-        ):
-            value = node.value
-        if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value:
-            return True
-    return False
+        if not isinstance(node, ast.Call):
+            continue
+        if "SessionMiddleware" not in [_called_name(n) for n in [node.func] + node.args[:1]]:
+            continue
+        for kw in node.keywords:
+            v = kw.value
+            if (
+                kw.arg == "secret_key"
+                and isinstance(v, ast.Constant)
+                and isinstance(v.value, str)
+                and v.value
+            ):
+                return node.lineno, node.end_lineno
+    return None
 
 
 def check_secret(root):
-    """AGENTS.md says the secret is hard-coded; that must match app/main.py."""
+    """AGENTS.md owns the session-secret fact; it must match app/main.py."""
     agents = Path(root) / "AGENTS.md"
     main = Path(root) / "app" / "main.py"
     if not agents.is_file() or not main.is_file():
         return []
-    problems = []
-    text = agents.read_text(encoding="utf-8")
     try:
-        literal = _has_literal_secret(main.read_text(encoding="utf-8"))
+        lines = _session_secret_lines(main.read_text(encoding="utf-8"))
     except SyntaxError as exc:
         return ["cannot parse app/main.py: %s" % exc]
-    says_hardcoded = re.search(r"\bhard-coded\b", text)
-    if literal and not says_hardcoded:
+    body = _section(agents.read_text(encoding="utf-8"), 2, SECRET_HEADING)
+    if body is None:
+        return ["AGENTS.md has no '## %s' section" % SECRET_HEADING]
+    says_hardcoded = re.search(r"\bhard-coded\b", body)
+    problems = []
+    if lines and not says_hardcoded:
         problems.append("AGENTS.md does not say the session secret is hard-coded")
-    if says_hardcoded and not literal:
+    if says_hardcoded and not lines:
         problems.append(
             "AGENTS.md says the secret is hard-coded but app/main.py has no literal secret_key"
         )
+    if lines:
+        cites = [int(n) for n in re.findall(r"app/main\.py:(\d+)", body)]
+        if not any(lines[0] <= n <= lines[1] for n in cites):
+            problems.append(
+                "AGENTS.md does not cite the SessionMiddleware call at app/main.py:%d" % lines[0]
+            )
+    return problems
+
+
+def check_secret_owner(root):
+    """Only AGENTS.md states the secret fact. Another doc may mention the
+    secret only to point at AGENTS.md, and ARCHITECTURE.md must do so."""
+    problems = []
+    for rel in SECRET_DOCS:
+        if rel == "AGENTS.md" or not (Path(root) / rel).is_file():
+            continue
+        pointers = 0
+        for line in _read(root, rel).splitlines():
+            if not re.search(r"\bsecret\b", line, re.I):
+                continue
+            if re.search(r"hard-?coded|secret_key|literal|main\.py:\d", line, re.I) or "AGENTS.md" not in line:
+                problems.append("%s restates the session secret instead of pointing to AGENTS.md" % rel)
+            else:
+                pointers += 1
+        if rel == "docs/ARCHITECTURE.md" and not pointers:
+            problems.append("%s does not point to AGENTS.md for the session secret" % rel)
     return problems
 
 
@@ -289,35 +393,28 @@ def check_claude_md(root):
     problems = []
     if len(text.splitlines()) > CLAUDE_MD_MAX_LINES or len(text) > CLAUDE_MD_MAX_CHARS:
         problems.append("CLAUDE.md is too long: it must only point to AGENTS.md")
-    if "AGENTS.md" not in _prose_targets(path):
+    if not _links_file(root, "CLAUDE.md", "AGENTS.md"):
         problems.append("CLAUDE.md does not link AGENTS.md")
     return problems
 
 
 def check_links(root):
-    """Every inline link and reference definition in LINK_FILES that points at
-    the repo must name an existing file (a directory does not count)."""
+    """Every rendered link in LINK_FILES that points at the repo must name an
+    existing file (a directory does not count)."""
     problems = []
     for rel in LINK_FILES:
-        path = Path(root) / rel
-        if not path.is_file():
+        if not (Path(root) / rel).is_file():
             continue
-        for lineno, target in _link_targets(path.read_text(encoding="utf-8")):
-            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target) or target.startswith("#"):
-                continue
-            target = target.split("#", 1)[0]
-            if not target:
-                continue
-            if not (path.parent / target).is_file():
+        for lineno, target, resolved in _relative_links(root, rel):
+            if not resolved.is_file():
                 problems.append("%s:%d broken link: %s" % (rel, lineno, target))
     return problems
 
 
 def check_readme_links_agents(root):
-    path = Path(root) / "README.md"
-    if not path.is_file():
+    if not (Path(root) / "README.md").is_file():
         return []
-    if "AGENTS.md" not in _prose_targets(path):
+    if not _links_file(root, "README.md", "AGENTS.md"):
         return ["README.md does not link AGENTS.md"]
     return []
 
@@ -329,10 +426,11 @@ def check_agents_tenancy_rule(root):
     body = _section(path.read_text(encoding="utf-8"), 2, TENANCY_HEADING)
     if body is None:
         return ["AGENTS.md has no '## %s' section" % TENANCY_HEADING]
+    body = " ".join(body.split())
     return [
         "AGENTS.md tenancy rule lacks: " + label
-        for label, rx in TENANCY_PHRASES
-        if not re.search(rx, body)
+        for label, rx in TENANCY_RULES
+        if not re.search(rx, body, re.I)
     ]
 
 
@@ -342,11 +440,17 @@ def check_specs_readme(root):
         return []
     text = path.read_text(encoding="utf-8")
     problems = []
-    if _section(text, 2, SPECS_HEADING) is None:
+    intro = re.split(r"^## ", text, maxsplit=1, flags=re.M)[0]
+    for label, rx in SPECS_INTRO:
+        if not re.search(rx, intro):
+            problems.append("docs/specs/README.md intro lacks: " + label)
+    naming = _section(text, 2, SPECS_HEADING)
+    if naming is None:
         problems.append("docs/specs/README.md has no '## %s' section" % SPECS_HEADING)
-    for label, rx in SPECS_PHRASES:
-        if not re.search(rx, text):
-            problems.append("docs/specs/README.md lacks: " + label)
+        naming = ""
+    for label, rx in SPECS_NAMING:
+        if not re.search(rx, naming):
+            problems.append("docs/specs/README.md Naming section lacks: " + label)
     return problems
 
 
@@ -376,7 +480,7 @@ def modules_missing(root):
             if py.name == "__init__.py":
                 continue
             rel = py.relative_to(root).as_posix()
-            if not re.search(r"(?<![\w/])" + re.escape(rel) + r"(?!\w|\.\w)", text):
+            if not re.search(r"(?<![\w/.~-])" + re.escape(rel) + r"(?![\w~-]|\.\w)", text):
                 missing.append(rel)
     return missing
 
@@ -465,14 +569,18 @@ def check_agents_links_docs(root):
     path = Path(root) / "AGENTS.md"
     if not path.is_file():
         return []
-    targets = _prose_targets(path)
-    return ["AGENTS.md does not link " + t for t in AGENTS_LINKS if t not in targets]
+    return [
+        "AGENTS.md does not link " + t
+        for t in AGENTS_LINKS
+        if not _links_file(root, "AGENTS.md", t)
+    ]
 
 
 CHECKS = [
     check_files_exist,
     check_agents_phrases,
     check_secret,
+    check_secret_owner,
     check_banned_tokens,
     check_modules,
     check_models,
@@ -519,8 +627,13 @@ class NegativeTests(unittest.TestCase):
         )
 
     def edit(self, rel, fn):
+        """Apply `fn` to a file; a no-op edit fails, so a negative case always
+        contains the input it names."""
         path = self.root / rel
-        path.write_text(fn(path.read_text(encoding="utf-8")), encoding="utf-8")
+        before = path.read_text(encoding="utf-8")
+        after = fn(before)
+        self.assertNotEqual(before, after, "edit of %s changed nothing" % rel)
+        path.write_text(after, encoding="utf-8")
 
     def test_copy_is_clean(self):
         self.assertEqual(run_all(self.root), [])
@@ -561,8 +674,34 @@ class NegativeTests(unittest.TestCase):
 
     def test_reference_link_definition_is_checked_in_each_linked_file(self):
         for rel in LINK_FILES:
-            self.edit(rel, lambda t: t + "\n[x]: <missing-target.md> \"title\"\n")
+            self.edit(rel, lambda t: t + "\nSee [x][ref].\n\n[ref]: <missing-target.md> \"title\"\n")
         self.assertEqual(len(check_links(self.root)), len(LINK_FILES))
+
+    def test_reference_forms_are_checked(self):
+        forms = [
+            "See [a][ref].\n\n[ref]: missing.md\n",
+            "See [ref][].\n\n[ref]: missing.md\n",
+            "See [ref].\n\n[ref]: missing.md\n",
+            "See [a][REF].\n\n[ ref ]: missing.md\n",
+            "See [a](./docs/../missing.md).\n",
+            "See [a](missing.md#frag).\n",
+        ]
+        for form in forms:
+            with self.subTest(form=form):
+                shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
+                self.edit("docs/GLOSSARY.md", lambda t: t + "\n" + form)
+                self.assertEqual(len(check_links(self.root)), 1)
+
+    def test_unused_reference_definition_and_code_span_render_no_link(self):
+        self.edit(
+            "docs/GLOSSARY.md",
+            lambda t: t + "\nWrite `[x](nope.md)` or `[y][z]`.\n\n[unused]: nope.md\n",
+        )
+        self.assertEqual(check_links(self.root), [])
+
+    def test_dot_and_dotdot_targets_resolve(self):
+        self.edit("docs/GLOSSARY.md", lambda t: t + "\n[a](./GLOSSARY.md) [b](../AGENTS.md) [c](specs/../ARCHITECTURE.md)\n")
+        self.assertEqual(check_links(self.root), [])
 
     def test_link_to_directory_is_broken(self):
         self.edit("AGENTS.md", lambda t: t + "\nSee [dir](docs/specs).\n")
@@ -647,7 +786,10 @@ class NegativeTests(unittest.TestCase):
                 ".env",
                 "config/.env",
                 "./.env",
+                "settings/.env.local",
                 "BaseSettings",
+                "python-dotenv",
+                "load_dotenv()",
             ]:
                 with self.subTest(doc=rel, token=token):
                     for doc in SECRET_DOCS:
@@ -658,6 +800,65 @@ class NegativeTests(unittest.TestCase):
                     self.assertGreaterEqual(len(problems), 1)
                     for problem in problems:
                         self.assertTrue(problem.startswith(rel + " has banned secret token"))
+
+    def test_secret_key_literal_in_another_call_does_not_count(self):
+        # A literal secret_key on a call that is not SessionMiddleware is not
+        # the session secret.
+        self.edit(
+            "app/main.py",
+            lambda t: re.sub(
+                r"app\.add_middleware\(SessionMiddleware, secret_key=[\"'][^\"']+[\"']\)",
+                "app.add_middleware(SessionMiddleware, secret_key=get_secret())\nother(secret_key=\"abc\")",
+                t,
+            ),
+        )
+        self.assertIn('other(secret_key="abc")', (self.root / "app" / "main.py").read_text(encoding="utf-8"))
+        self.assertTrue(any("no literal" in p for p in check_secret(self.root)))
+
+    def test_secret_citation_must_point_at_the_session_middleware_call(self):
+        self.edit("AGENTS.md", lambda t: t.replace("app/main.py:52", "app/main.py:7"))
+        self.assertEqual(
+            check_secret(self.root),
+            ["AGENTS.md does not cite the SessionMiddleware call at app/main.py:52"],
+        )
+
+    def test_secret_note_only_in_other_section_does_not_count(self):
+        self.edit("AGENTS.md", lambda t: t.replace("## Session secret", "## Cookies"))
+        self.assertEqual(check_secret(self.root), ["AGENTS.md has no '## Session secret' section"])
+
+    def test_secret_restated_in_architecture(self):
+        self.edit(
+            "docs/ARCHITECTURE.md",
+            lambda t: t + "\nThe session secret is hard-coded in `app/main.py:52`.\n",
+        )
+        self.assertEqual(
+            check_secret_owner(self.root),
+            ["docs/ARCHITECTURE.md restates the session secret instead of pointing to AGENTS.md"],
+        )
+
+    def test_secret_in_other_docs_without_pointer(self):
+        for rel in ["docs/GLOSSARY.md", "docs/specs/README.md"]:
+            self.edit(rel, lambda t: t + "\nThe session secret is a string.\n")
+        self.assertEqual(
+            sorted(check_secret_owner(self.root)),
+            [
+                "docs/GLOSSARY.md restates the session secret instead of pointing to AGENTS.md",
+                "docs/specs/README.md restates the session secret instead of pointing to AGENTS.md",
+            ],
+        )
+
+    def test_architecture_without_secret_pointer(self):
+        self.edit(
+            "docs/ARCHITECTURE.md",
+            lambda t: t.replace(
+                " The session secret is covered in `AGENTS.md`, not here; `tests/test_agent_docs.py` checks that note against `app/main.py`.",
+                "",
+            ),
+        )
+        self.assertEqual(
+            check_secret_owner(self.root),
+            ["docs/ARCHITECTURE.md does not point to AGENTS.md for the session secret"],
+        )
 
     def test_os_environ_is_not_mistaken_for_dotenv(self):
         self.edit("docs/specs/README.md", lambda t: t + "\nUse os.environ.\n")
@@ -698,6 +899,15 @@ class NegativeTests(unittest.TestCase):
         )
         self.assertEqual(modules_missing(self.root), ["app/extra.py"])
 
+    def test_backup_file_names_do_not_count(self):
+        (self.root / "app" / "extra.py").write_text("", encoding="utf-8")
+        for suffix in [".bak", ".orig", ".py~", "-old", ".pyc", ".save"]:
+            with self.subTest(suffix=suffix):
+                shutil.copy2(REAL_ROOT / "docs" / "ARCHITECTURE.md", self.root / "docs" / "ARCHITECTURE.md")
+                name = "app/extra.py" + suffix
+                self.edit("docs/ARCHITECTURE.md", lambda t: t + "\nBackup: `" + name + "`.\n")
+                self.assertEqual(modules_missing(self.root), ["app/extra.py"])
+
     def test_module_path_before_sentence_end_counts(self):
         (self.root / "app" / "extra.py").write_text("", encoding="utf-8")
         self.edit("docs/ARCHITECTURE.md", lambda t: t + "\nSee app/extra.py. Also (app/extra.py).\n")
@@ -723,9 +933,14 @@ class NegativeTests(unittest.TestCase):
             ),
         )
         self.assertEqual(terms_missing(self.root), ["member", "other"])
+        # The fixture holds each stated input: `other` only inside the entry
+        # name `another`, and `member` still inside `family members`.
         text = (self.root / "docs" / "GLOSSARY.md").read_text(encoding="utf-8")
-        self.assertIn("### another", text)
-        self.assertIn("member", (self.root / "docs" / "GLOSSARY.md").read_text(encoding="utf-8"))
+        self.assertIn("### another\n", text)
+        self.assertNotIn("### other\n", text)
+        self.assertNotIn("### member\n", text)
+        self.assertIn("### family members\n", text)
+        self.assertIn("other", "another")
 
     def test_glossary_every_term_is_checked(self):
         for term in GLOSSARY_TERMS:
@@ -760,6 +975,28 @@ class NegativeTests(unittest.TestCase):
             check_agents_links_docs(self.root),
             ["AGENTS.md does not link docs/ARCHITECTURE.md", "AGENTS.md does not link docs/GLOSSARY.md"],
         )
+
+    def test_agents_doc_links_by_reference_definition_count(self):
+        def refs(t):
+            t = t.replace("[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)", "[arch][a]")
+            t = t.replace("[docs/GLOSSARY.md](docs/GLOSSARY.md)", "[gloss]")
+            return t + "\n[a]: docs/ARCHITECTURE.md\n[gloss]: ./docs/GLOSSARY.md\n"
+
+        self.edit("AGENTS.md", refs)
+        self.assertEqual(check_agents_links_docs(self.root), [])
+        self.assertEqual(check_links(self.root), [])
+
+    def test_agents_doc_link_to_missing_target_is_not_a_link(self):
+        (self.root / "docs" / "GLOSSARY.md").unlink()
+        self.assertEqual(
+            check_agents_links_docs(self.root), ["AGENTS.md does not link docs/GLOSSARY.md"]
+        )
+
+    def test_claude_md_link_only_in_code_example(self):
+        (self.root / "CLAUDE.md").write_text(
+            "# CLAUDE.md\n\n```md\n[AGENTS.md](AGENTS.md)\n```\n", encoding="utf-8"
+        )
+        self.assertEqual(check_claude_md(self.root), ["CLAUDE.md does not link AGENTS.md"])
 
     def test_agents_without_doc_links(self):
         self.edit("AGENTS.md", lambda t: t.replace("(docs/GLOSSARY.md)", "(docs/specs/README.md)"))
@@ -805,12 +1042,40 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(
             check_agents_tenancy_rule(self.root),
             [
-                "AGENTS.md tenancy rule lacks: read or write",
-                "AGENTS.md tenancy rule lacks: never by id alone",
+                "AGENTS.md tenancy rule lacks: rule statement",
+                "AGENTS.md tenancy rule lacks: no access by id alone",
             ],
         )
         self.edit("AGENTS.md", lambda t: t.replace("## Tenancy rule", "## Isolation"))
         self.assertEqual(check_agents_tenancy_rule(self.root), ["AGENTS.md has no '## Tenancy rule' section"])
+
+    def test_tenancy_rule_negated_or_scattered_words_do_not_count(self):
+        scattered = (
+            "## Tenancy rule\n\nRecipes are read or write things. The family_id column exists. "
+            "Look up one by id alone sometimes.\n"
+        )
+        self.edit("AGENTS.md", lambda t: re.sub(r"## Tenancy rule\n.*?(?=\n## Schema)", scattered, t, flags=re.S))
+        self.assertEqual(
+            [p.split("lacks: ")[1] for p in check_agents_tenancy_rule(self.root)],
+            [label for label, _ in TENANCY_RULES],
+        )
+
+    def test_each_tenancy_bullet_is_required(self):
+        for label, marker in [
+            ("child rows through a filtered parent", "- Child rows"),
+            ("dashboard resolves the user by hand", "- The dashboard"),
+            ("family routes use get_current_user", "- The family routes"),
+            ("assigned_to gap", "- Known gap"),
+        ]:
+            with self.subTest(label=label):
+                shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
+                self.edit(
+                    "AGENTS.md",
+                    lambda t: "\n".join(ln for ln in t.splitlines() if not ln.startswith(marker)) + "\n",
+                )
+                self.assertEqual(
+                    check_agents_tenancy_rule(self.root), ["AGENTS.md tenancy rule lacks: " + label]
+                )
 
     def test_placeholder_specs_readme(self):
         (self.root / "docs" / "specs" / "README.md").write_text("# Specs\n", encoding="utf-8")
@@ -818,9 +1083,23 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(
             check_specs_readme(self.root),
             [
+                "docs/specs/README.md intro lacks: home for specs",
+                "docs/specs/README.md intro lacks: location docs/specs/",
                 "docs/specs/README.md has no '## Naming' section",
-                "docs/specs/README.md lacks: home for specs",
-                "docs/specs/README.md lacks: file name pattern",
+                "docs/specs/README.md Naming section lacks: file name pattern",
+            ],
+        )
+
+    def test_specs_naming_moved_outside_naming_section(self):
+        self.edit(
+            "docs/specs/README.md",
+            lambda t: t.replace("## Naming", "## Other") + "\nSeen: `YYYY-MM-DD-short-topic.md`.\n",
+        )
+        self.assertEqual(
+            check_specs_readme(self.root),
+            [
+                "docs/specs/README.md has no '## Naming' section",
+                "docs/specs/README.md Naming section lacks: file name pattern",
             ],
         )
 
