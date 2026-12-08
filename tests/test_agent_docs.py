@@ -25,15 +25,6 @@ REQUIRED_FILES = [
     "README.md",
 ]
 
-LINK_FILES = [
-    "AGENTS.md",
-    "CLAUDE.md",
-    "README.md",
-    "docs/ARCHITECTURE.md",
-    "docs/GLOSSARY.md",
-    "docs/specs/README.md",
-]
-
 # Docs that must not present the session secret as configurable.
 SECRET_DOCS = [
     "AGENTS.md",
@@ -62,12 +53,34 @@ REQUEST_FLOW_STEPS = [
     ("template response", r"`TemplateResponse`"),
 ]
 
-# The assigned_to exception is owned by AGENTS.md's tenancy section. Another
-# doc naming `assigned_to` must not restate the exception in these words.
-ASSIGNEE_RESTATED_RE = (
-    r"not (?:\w+[- ])?checked|family[- ]checked|accepts any|any (?:integer )?user id"
-    r"|no family check|cross-family|isolat"
+# The assigned_to exception is owned by AGENTS.md's tenancy section. In every
+# other doc, a line naming `assigned_to` must be one of these pinned lines
+# (an allowlist, not a phrase denylist): the field-only mentions, and the one
+# pointer to AGENTS.md's tenancy rule, which docs/ARCHITECTURE.md must hold.
+# A new or changed line naming the field fails until it is reviewed here.
+ASSIGNEE_POINTER = (
+    "docs/ARCHITECTURE.md",
+    "Known gap: the `assigned_to` exception is owned by the tenancy rule in "
+    "[AGENTS.md](../AGENTS.md#tenancy-rule); it is not restated here.",
 )
+ASSIGNEE_FIELD_LINES = {
+    "docs/ARCHITECTURE.md": [
+        "- `TaskList` (`task_lists`): has `family_id`, a `list_type`, and an optional "
+        "`assigned_to` user id.",
+        "- `TaskItem` (`task_items`): belongs to a `TaskList` through `task_list_id` "
+        "(cascade delete), with a position, an `is_completed` flag and an optional "
+        "`assigned_to` user id. It has no `family_id`.",
+        "- `assigned_to` is an optional user id on a list or an item (see the known gap "
+        "under Tenancy).",
+    ],
+    "docs/GLOSSARY.md": [
+        "A `TaskList` (`task_lists` table): a titled list owned by a family, with a "
+        "`list_type` and an optional `assigned_to`. Deleting it deletes its items.",
+        "A `TaskItem` (`task_items` table): one line on a task list, with `text`, "
+        "`is_completed`, a `position` and an optional `assigned_to`. It has no "
+        "`family_id`; it is reached only through its task list.",
+    ],
+}
 
 # The tenancy rule section of AGENTS.md: heading, then each rule as one
 # statement (whitespace folded), so scattered words do not satisfy it.
@@ -158,85 +171,128 @@ BANNED_SECRET_TOKENS = [
 CLAUDE_MD_MAX_LINES = 10
 CLAUDE_MD_MAX_CHARS = 1000
 
-# The docs use inline links only. An inline link: its text may wrap onto the
-# next line and hold one level of brackets; the destination is bare or <...>,
-# with an optional title.
-LINK_RE = re.compile(
-    r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
-    r"\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)"
-)
-# A reference definition line, `[label]:` (whatever follows, on this line or
-# the next). The docs may not use one: check_links reports it.
-REF_DEF_RE = re.compile(r"^ {0,3}\[([^\]\n]+)\]:")
 CODE_SPAN_RE = re.compile(r"(`+)[^`\n]*?\1")
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 LIST_ITEM_RE = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
 HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+
+# The docs are written in a small Markdown subset, and the guard reads only
+# that subset: every line is prose, code or rejected, rejected by default.
+# Code is a fence of exactly three backticks at column 0 (an optional
+# one-word info string), closed by a bare ``` line.
+FENCE_OPEN_RE = re.compile(r"^```[A-Za-z0-9_+-]*$")
+FENCE_CLOSE = "```"
+# The prose line kinds the subset allows (a positive allowlist). A line that
+# matches none, or starts with whitespace, `>`, `~~~` or another backtick
+# fence, is rejected.
+LINE_KINDS = [
+    ("heading", re.compile(r"^#{1,6} \S")),
+    ("list item", re.compile(r"^(?:[-*+]|\d{1,9}[.)]) (?![>\s]|```|~~~)\S")),
+    ("table row", re.compile(r"^\|.*\|$")),
+    ("paragraph", re.compile(r"^(?![>#|\s]|```|~~~|[-*+] |\d{1,9}[.)] )\S")),
+]
+# On a prose line, once paired code spans are removed, any of these left
+# anywhere on the line is outside the subset.
+INLINE_REJECTS = [
+    ("stray backtick", re.compile(r"`")),
+    ("backslash escape", re.compile(r"\\")),
+    ("raw HTML or autolink", re.compile(r"<[A-Za-z/!?]")),
+    ("reference link", re.compile(r"\]\[")),
+    ("reference definition", re.compile(r"\]:")),
+]
+# Every `](` must open a simple destination: no whitespace, parentheses,
+# angle brackets or quotes, then `)`. Anything else is reported, never
+# truncated into a different path.
+DEST_RE = re.compile(r"\]\(([^\s()<>\"']+)\)")
+LINK_OPEN_RE = re.compile(r"\]\(")
 
 
 def _read(root, rel):
     return (Path(root) / rel).read_text(encoding="utf-8")
 
 
-def _prose_lines(text):
-    """(lineno, line) for each line a reader sees as prose: the one code-block
-    stripper every extraction (links, headings, sections, entries) goes through.
-    It drops fenced blocks opened by three or more backticks or tildes (closed
-    by the same character, at least as many) and indented code blocks (four
-    spaces or a tab after a blank line, outside a list)."""
-    fence = None  # (char, length) of the open fence
-    prev_blank = True
-    in_list = False
-    in_indented = False
+def _docs(root):
+    """Every Markdown doc the guard holds to the subset and checks links in:
+    AGENTS.md, CLAUDE.md, README.md and every docs/**/*.md."""
+    root = Path(root)
+    rels = [r for r in ("AGENTS.md", "CLAUDE.md", "README.md") if (root / r).is_file()]
+    if (root / "docs").is_dir():
+        rels += sorted(p.relative_to(root).as_posix() for p in (root / "docs").rglob("*.md"))
+    return rels
+
+
+def _line_reason(line):
+    """Why a line outside a fence is outside the subset; None for prose."""
+    if line[0] in " \t":
+        return "indented line"
+    if line.startswith(">"):
+        return "blockquote"
+    if line.startswith("~~~"):
+        return "tilde fence"
+    if line.startswith("```"):
+        return "fence form outside the subset"
+    if not any(rx.match(line) for _, rx in LINE_KINDS):
+        return "line kind outside the subset"
+    rest = CODE_SPAN_RE.sub("", line)
+    for reason, rx in INLINE_REJECTS:
+        if rx.search(rest):
+            return reason
+    for m in LINK_OPEN_RE.finditer(rest):
+        if not DEST_RE.match(rest, m.start()):
+            return "non-simple link destination"
+    return None
+
+
+def _scan(text):
+    """(lineno, kind, line, reason) for every line: kind is "prose", "blank",
+    "code" or "rejected" (reason says why). The one reader every extraction
+    (links, headings, sections, entries) goes through."""
+    out = []
+    fence_at = None  # index in `out` of the open fence's line
     for lineno, line in enumerate(text.splitlines(), 1):
-        if fence:
-            if re.match(r"^ {0,3}%s{%d,}\s*$" % (re.escape(fence[0]), fence[1]), line):
-                fence = None
-                prev_blank = False
-            continue
-        m = FENCE_OPEN_RE.match(line)
-        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-            fence = (m.group(1)[0], len(m.group(1)))
-            in_indented = False
-            continue
-        blank = not line.strip()
-        indented = line.startswith("    ") or line.startswith("\t")
-        if not blank and indented and not in_list and (prev_blank or in_indented):
-            in_indented = True
-            continue
-        if blank:
-            prev_blank = True
+        if fence_at is not None:
+            if line == FENCE_CLOSE:
+                fence_at = None
+            out.append((lineno, "code", line, None))
+        elif FENCE_OPEN_RE.match(line):
+            fence_at = len(out)
+            out.append((lineno, "code", line, None))
+        elif not line.strip():
+            out.append((lineno, "blank", line, None))
         else:
-            in_indented = False
-            if LIST_ITEM_RE.match(line):
-                in_list = True
-            elif prev_blank and not indented:
-                in_list = False
-            prev_blank = False
-        yield lineno, line
+            reason = _line_reason(line)
+            out.append((lineno, "rejected" if reason else "prose", line, reason))
+    if fence_at is not None:
+        lineno, _, line, _ = out[fence_at]
+        out[fence_at] = (lineno, "rejected", line, "unclosed fence")
+    return out
+
+
+def _clean(text):
+    """True when no line of the doc is outside the subset."""
+    return all(kind != "rejected" for _, kind, _, _ in _scan(text))
+
+
+def _prose_lines(text):
+    """(lineno, line) of each prose or blank line: code and rejected lines
+    never count as content."""
+    return [(n, ln) for n, kind, ln, _ in _scan(text) if kind in ("prose", "blank")]
 
 
 def _prose_text(text):
-    """The text with every code line blanked, so line numbers still hold."""
+    """The text with every code and rejected line blanked, so line numbers hold."""
     keep = dict(_prose_lines(text))
     return "\n".join(keep.get(i, "") for i in range(1, len(text.splitlines()) + 1))
 
 
 def _link_targets(text):
-    """(lineno, target) of every inline link a reader sees. Code blocks and
-    inline code spans are examples, not links. Reference-style links are not
-    read here: check_links reports their definitions."""
-    prose = "\n".join(CODE_SPAN_RE.sub("", ln) for ln in _prose_text(text).split("\n"))
-    return [
-        (prose.count("\n", 0, m.start()) + 1, m.group(1) or m.group(2))
-        for m in LINK_RE.finditer(prose)
-    ]
-
-
-def _reference_definitions(text):
-    """(lineno, line) of each reference-style link definition outside code."""
-    return [(n, ln) for n, ln in _prose_lines(text) if REF_DEF_RE.match(ln)]
+    """(lineno, target) of every simple inline link destination on a prose
+    line, outside code spans. Anything else is a check_subset problem."""
+    targets = []
+    for lineno, line in _prose_lines(text):
+        rest = CODE_SPAN_RE.sub("", line)
+        targets += [(lineno, m.group(1)) for m in DEST_RE.finditer(rest)]
+    return targets
 
 
 def _relative_links(root, rel):
@@ -253,10 +309,13 @@ def _relative_links(root, rel):
 
 
 def _links_file(root, rel, wanted):
-    """True when `rel` has a rendered link that resolves to the file `wanted`."""
+    """True when `rel` is inside the subset and has a link that resolves to
+    the file `wanted`. A doc with any rejected line never counts as a pointer."""
     want = Path(os.path.normpath(Path(root) / wanted))
-    return want.is_file() and any(
-        resolved == want for _, _, resolved in _relative_links(root, rel)
+    return (
+        want.is_file()
+        and _clean(_read(root, rel))
+        and any(resolved == want for _, _, resolved in _relative_links(root, rel))
     )
 
 
@@ -444,20 +503,23 @@ def check_claude_md(root):
     return problems
 
 
+def check_subset(root):
+    """Every line of every doc outside the Markdown subset, with its reason.
+    The guard reads nothing it does not parse: such a line is a problem."""
+    return [
+        "%s:%d outside the Markdown subset (%s): %s" % (rel, lineno, reason, line.strip())
+        for rel in _docs(root)
+        for lineno, kind, line, reason in _scan(_read(root, rel))
+        if kind == "rejected"
+    ]
+
+
 def check_links(root):
-    """Every rendered link in LINK_FILES that points at the repo must name an
-    existing file (a directory does not count). The docs use inline links
-    only: a reference-style definition line is a problem in itself, whatever
-    follows it on that line or the next."""
+    """Every link on a prose line of every doc that points at the repo must
+    name an existing file (a directory does not count). Links in rejected
+    lines are check_subset's."""
     problems = []
-    for rel in LINK_FILES:
-        if not (Path(root) / rel).is_file():
-            continue
-        for lineno, line in _reference_definitions(_read(root, rel)):
-            problems.append(
-                "%s:%d reference-style link definition (use an inline link): %s"
-                % (rel, lineno, line.strip())
-            )
+    for rel in _docs(root):
         for lineno, target, resolved in _relative_links(root, rel):
             if not resolved.is_file():
                 problems.append("%s:%d broken link: %s" % (rel, lineno, target))
@@ -673,40 +735,32 @@ def check_architecture_sections(root):
     return problems
 
 
-def _points_to_agents(root, rel, line):
-    """True when `line` of `rel` has an inline link that resolves to AGENTS.md."""
-    want = Path(os.path.normpath(Path(root) / "AGENTS.md"))
-    for m in LINK_RE.finditer(line):
-        target = (m.group(1) or m.group(2)).split("#", 1)[0]
-        if target and not SCHEME_RE.match(target):
-            if Path(os.path.normpath((Path(root) / rel).parent / target)) == want:
-                return True
-    return False
-
-
 def check_assignee_owner(root):
-    """AGENTS.md's tenancy section owns the assigned_to exception. Another doc
-    may name the field, or point to AGENTS.md for the exception, but not
-    restate it; ARCHITECTURE.md must point to it."""
+    """AGENTS.md's tenancy section owns the assigned_to exception. In every
+    other doc, each line naming `assigned_to` (code or prose) must be one of
+    the pinned lines for that doc, and docs/ARCHITECTURE.md must hold the
+    pointer line as prose. Any other wording, restating or not, is reported."""
     problems = []
-    for rel in SECRET_DOCS:
-        if rel == "AGENTS.md" or not (Path(root) / rel).is_file():
+    pointer_doc, pointer = ASSIGNEE_POINTER
+    for rel in _docs(root):
+        if rel == "AGENTS.md":
             continue
-        pointed = False
-        prose = _prose_text(_read(root, rel))
-        for para in re.split(r"\n\s*\n", prose):
-            for line in re.split(r"\n(?=\s*(?:[-*+]|\d+[.)]|\|)\s)", para):
-                flat = " ".join(line.split())
-                if "assigned_to" not in flat:
-                    continue
-                if re.search(ASSIGNEE_RESTATED_RE, flat, re.I):
-                    problems.append(
-                        "%s restates the assigned_to exception instead of pointing to AGENTS.md" % rel
-                    )
-                if _points_to_agents(root, rel, flat):
-                    pointed = True
-        if rel == "docs/ARCHITECTURE.md" and not pointed:
-            problems.append("%s does not point to AGENTS.md for the assigned_to exception" % rel)
+        text = _read(root, rel)
+        allowed = set(ASSIGNEE_FIELD_LINES.get(rel, []))
+        if rel == pointer_doc:
+            allowed.add(pointer)
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if "assigned_to" in line and line not in allowed:
+                problems.append(
+                    "%s:%d names assigned_to outside its pinned lines (the exception is "
+                    "owned by AGENTS.md's tenancy rule): %s" % (rel, lineno, line.strip())
+                )
+        if rel == pointer_doc:
+            if [ln for _, ln in _prose_lines(text)].count(pointer) != 1:
+                problems.append(
+                    "%s does not hold the one pinned pointer to AGENTS.md for the "
+                    "assigned_to exception" % rel
+                )
     return problems
 
 
@@ -758,6 +812,7 @@ CHECKS = [
     check_assignee_owner,
     check_schemas_unused,
     check_claude_md,
+    check_subset,
     check_links,
     check_readme_links_agents,
 ]
@@ -834,59 +889,108 @@ class NegativeTests(unittest.TestCase):
 
     def test_broken_reference_link_definition(self):
         self.edit("AGENTS.md", lambda t: t + "\nSee [tasks][t].\n\n[t]: docs/gone.md\n")
-        problems = check_links(self.root)
-        self.assertEqual(len(problems), 1)
-        self.assertIn("reference-style link definition", problems[0])
-        self.assertIn("docs/gone.md", problems[0])
+        problems = check_subset(self.root)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("(reference link)", problems[0])
+        self.assertIn("(reference definition)", problems[1])
+        self.assertIn("docs/gone.md", problems[1])
 
     def test_reference_definition_is_reported_in_every_form(self):
-        # Inline links only: a definition line is reported whatever follows
-        # it, so a wrapped destination cannot escape. Each form is one case.
+        # A definition is rejected wherever its `]:` sits, so no form of it
+        # (wrapped, indented, in a list item or a quote) can define a link.
         forms = [
             "See [a][ref].\n\n[ref]: missing.md\n",
             "See [ref][].\n\n[ref]: missing.md\n",
             "See [ref].\n\n[ref]: missing.md\n",
-            "See [a][REF].\n\n[ ref ]: missing.md\n",
+            "See [ref].\n\n[ ref ]: missing.md\n",
             "See [guide].\n\n[guide]:\n    docs/missing.md\n",
-            "See [guide].\n\n[guide]:\ndocs/missing.md \"title\"\n",
             "See [g].\n\n   [g]: <missing.md> 'title'\n",
             "[unused]: AGENTS.md\n",
+            "See [g].\n\n- [g]: docs/missing.md\n",
+            "See [g].\n\n1. [g]: x\n",
+            "> See [guide][g].\n>\n> [g]: docs/missing.md\n",
+            "| a | [g]: x |\n",
         ]
         for form in forms:
             with self.subTest(form=form):
                 shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
                 self.edit("docs/GLOSSARY.md", lambda t: t + "\n" + form)
-                problems = check_links(self.root)
-                self.assertEqual(len(problems), 1, problems)
-                self.assertIn("reference-style link definition", problems[0])
+                problems = check_subset(self.root)
+                self.assertTrue(problems)
+                self.assertTrue(all(p.startswith("docs/GLOSSARY.md:") for p in problems))
+                self.assertEqual(check_links(self.root), [])
 
     def test_wrapped_reference_definition_to_missing_file_is_reported(self):
+        n = len(_read(REAL_ROOT, "AGENTS.md").splitlines())
         self.edit("AGENTS.md", lambda t: t + "\nSee [guide].\n\n[guide]:\n    docs/missing.md\n")
         self.assertEqual(
-            [p.split(": ", 1)[0] for p in check_links(self.root)],
-            ["AGENTS.md:%d reference-style link definition (use an inline link)"
-             % (len(_read(REAL_ROOT, "AGENTS.md").splitlines()) + 4)],
+            [p.split(": ", 1)[0] for p in check_subset(self.root)],
+            [
+                "AGENTS.md:%d outside the Markdown subset (reference definition)" % (n + 4),
+                "AGENTS.md:%d outside the Markdown subset (indented line)" % (n + 5),
+            ],
         )
 
-    def test_reference_link_definition_is_checked_in_each_linked_file(self):
-        for rel in LINK_FILES:
-            self.edit(rel, lambda t: t + "\nSee [x][ref].\n\n[ref]: <missing-target.md> \"title\"\n")
-        self.assertEqual(len(check_links(self.root)), len(LINK_FILES))
+    def test_reference_link_definition_is_checked_in_each_doc(self):
+        docs = _docs(self.root)
+        self.assertIn("docs/GLOSSARY.md", docs)
+        for rel in docs:
+            self.edit(rel, lambda t: t + "\nSee [x][ref].\n")
+        self.assertEqual(len(check_subset(self.root)), len(docs))
 
-    def test_inline_link_forms_are_checked(self):
+    def test_new_doc_under_docs_is_held_to_the_subset_and_links(self):
+        (self.root / "docs" / "specs" / "2026-01-01-x.md").write_text(
+            "# X\n\n> quoted\n\nSee [a](gone.md).\n", encoding="utf-8"
+        )
+        self.assertEqual(len(check_subset(self.root)), 1)
+        self.assertEqual(
+            check_links(self.root), ["docs/specs/2026-01-01-x.md:5 broken link: gone.md"]
+        )
+
+    def test_simple_inline_link_forms_are_checked(self):
         forms = [
             "See [a](./docs/../missing.md).\n",
             "See [a](missing.md#frag).\n",
-            "See [a](<missing file.md>).\n",
-            "See [a](missing.md 'title').\n",
-            "See [a link\nwrapped](missing.md).\n",
             "See [a [nested] text](missing.md).\n",
+            "- See [a](missing.md).\n",
+            "| x | [a](missing.md) |\n",
+            "See [a link\nwrapped](missing.md).\n",
         ]
         for form in forms:
             with self.subTest(form=form):
                 shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
                 self.edit("docs/GLOSSARY.md", lambda t: t + "\n" + form)
+                self.assertEqual(check_subset(self.root), [])
                 self.assertEqual(len(check_links(self.root)), 1)
+
+    def test_non_simple_destination_is_reported_not_truncated(self):
+        # Each would be read as a different path if truncated at its first
+        # space or `)`; it is reported whole instead.
+        nonsimple = "(non-simple link destination)"
+        forms = [
+            ("See [spec](docs/specs/task-assignees(v2).md).\n", nonsimple),
+            ("See [a](<missing file.md>).\n", "(raw HTML or autolink)"),
+            ("See [a](<missing.md>).\n", "(raw HTML or autolink)"),
+            ("See [a](missing.md 'title').\n", nonsimple),
+            ('See [a](missing.md "title").\n', nonsimple),
+            ("See [a](missing.md (title)).\n", nonsimple),
+            ("See [a]( missing.md).\n", nonsimple),
+            ("See [a](missing.md\n", nonsimple),
+        ]
+        for form, reason in forms:
+            with self.subTest(form=form):
+                shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
+                self.edit("docs/GLOSSARY.md", lambda t: t + "\n" + form)
+                problems = check_subset(self.root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(reason, problems[0])
+                self.assertEqual(check_links(self.root), [])
+
+    def test_parenthesised_file_name_is_never_checked_as_its_prefix(self):
+        (self.root / "docs" / "specs" / "task-assignees(v2).md").write_text("# v2\n", encoding="utf-8")
+        self.edit("AGENTS.md", lambda t: t + "\nSee [v2](docs/specs/task-assignees(v2).md).\n")
+        self.assertEqual(check_links(self.root), [])
+        self.assertEqual(len(check_subset(self.root)), 1)
 
     def test_code_span_renders_no_link(self):
         self.edit(
@@ -927,49 +1031,66 @@ class NegativeTests(unittest.TestCase):
             check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
         )
 
-    def test_readme_pointer_only_in_tilde_fenced_example(self):
-        self.edit(
-            "README.md",
-            lambda t: t.replace("[AGENTS.md](AGENTS.md)", "AGENTS.md")
-            + "\n~~~md\n[AGENTS.md](AGENTS.md)\n~~~\n",
+    def test_scan_classifies_every_line(self):
+        text = (
+            "# T\n\n## A\n\nprose [x](a.md)\n\n```\n## B\n[y](b.md)\n[r]: c.md\n```\n\n"
+            "    ## C\n> [z](d.md)\n- item [w](e.md)\n"
         )
+        kinds = [(n, k) for n, k, _, _ in _scan(text)]
         self.assertEqual(
-            check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
+            kinds,
+            [(1, "prose"), (2, "blank"), (3, "prose"), (4, "blank"), (5, "prose"), (6, "blank"),
+             (7, "code"), (8, "code"), (9, "code"), (10, "code"), (11, "code"), (12, "blank"),
+             (13, "rejected"), (14, "rejected"), (15, "prose")],
         )
+        self.assertEqual([t for _, t in _link_targets(text)], ["a.md", "e.md"])
+        self.assertIsNone(_section(text, 2, "B"))
+        self.assertIsNone(_section(text, 2, "C"))
+        self.assertEqual(set(_entries(text)), {"t", "a"})
 
-    def test_readme_pointer_only_in_any_code_block(self):
-        # Every code-block form the shared stripper must drop; each is the
-        # README's only AGENTS.md link.
-        blocks = [
-            "```md\n[AGENTS.md](AGENTS.md)\n```\n",
-            "~~~\n[AGENTS.md](AGENTS.md)\n~~~\n",
-            "````\n```\n[AGENTS.md](AGENTS.md)\n````\n",
-            "~~~~\n~~~\n[AGENTS.md](AGENTS.md)\n~~~~\n",
-            "\n    [AGENTS.md](AGENTS.md)\n",
-            "\n\t[AGENTS.md](AGENTS.md)\n",
+    def test_every_construct_outside_the_subset_is_rejected(self):
+        # One row per construct the guard does not parse: each is reported by
+        # check_subset, and a README holding it never counts as a pointer.
+        cases = [
+            ("blockquote", "> See [AGENTS.md](AGENTS.md).\n"),
+            ("indented line", "\n    [AGENTS.md](AGENTS.md)\n"),
+            ("indented line", "\n\t[AGENTS.md](AGENTS.md)\n"),
+            ("indented line", "10. Example\n\n    ```md\n    [AGENTS.md](AGENTS.md)\n    ```\n"),
+            ("indented line", "- item\n\n  ```\n  x\n  ```\n"),
+            ("tilde fence", "~~~md\n[AGENTS.md](AGENTS.md)\n~~~\n"),
+            ("fence form outside the subset", "````\n[AGENTS.md](AGENTS.md)\n````\n"),
+            ("fence form outside the subset", "```md title\n[AGENTS.md](AGENTS.md)\n```\n"),
+            ("unclosed fence", "```\n[AGENTS.md](AGENTS.md)\n"),
+            ("reference link", "See [AGENTS.md][a].\n"),
+            ("reference definition", "[a]: AGENTS.md\n"),
+            ("reference definition", "- [g]: docs/missing.md\n"),
+            ("reference definition", "1. [g]: x\n"),
+            ("raw HTML or autolink", "<a href=\"AGENTS.md\">AGENTS.md</a>\n"),
+            ("raw HTML or autolink", "See <https://example.com>.\n"),
+            ("raw HTML or autolink", "<!-- [AGENTS.md](AGENTS.md) -->\n"),
+            ("backslash escape", "See \\[AGENTS.md](AGENTS.md).\n"),
+            ("stray backtick", "See `[AGENTS.md](AGENTS.md).\n"),
+            ("non-simple link destination", "See [AGENTS.md](AGENTS.md \"t\").\n"),
+            ("line kind outside the subset", "#Heading without a space\n"),
         ]
-        for block in blocks:
+        for reason, block in cases:
             with self.subTest(block=block):
                 shutil.copy2(REAL_ROOT / "README.md", self.root / "README.md")
                 self.edit(
                     "README.md",
                     lambda t: t.replace("[AGENTS.md](AGENTS.md)", "AGENTS.md") + "\n" + block,
                 )
+                problems = check_subset(self.root)
+                self.assertTrue(any("(%s)" % reason in p for p in problems), problems)
+                self.assertTrue(all(p.startswith("README.md:") for p in problems), problems)
                 self.assertEqual(
                     check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
                 )
-                self.assertEqual(check_links(self.root), [])
 
-    def test_shared_stripper_drops_code_for_every_extraction(self):
-        text = (
-            "# T\n\n## A\n\nprose [x](a.md)\n\n~~~\n## B\n[y](b.md)\n[r]: c.md\n~~~\n\n"
-            "    ## C\n    [z](d.md)\n\n- item\n\n    continued [w](e.md)\n"
-        )
-        self.assertEqual([t for _, t in _link_targets(text)], ["a.md", "e.md"])
-        self.assertEqual(_reference_definitions(text), [])
-        self.assertIsNone(_section(text, 2, "B"))
-        self.assertIsNone(_section(text, 2, "C"))
-        self.assertEqual(set(_entries(text)), {"t", "a"})
+    def test_live_pointer_in_a_doc_with_a_rejected_line_does_not_count(self):
+        self.edit("README.md", lambda t: t + "\n> A quoted note.\n")
+        self.assertEqual(check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"])
+        self.assertEqual(len(check_subset(self.root)), 1)
 
     def test_readme_agents_link_by_reference_definition_is_reported(self):
         self.edit(
@@ -979,7 +1100,7 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(
             check_readme_links_agents(self.root), ["README.md does not link AGENTS.md"]
         )
-        self.assertEqual(len(check_links(self.root)), 1)
+        self.assertEqual(len(check_subset(self.root)), 2)
 
     def test_readme_without_agents_link(self):
         self.edit("README.md", lambda t: t.replace("(AGENTS.md)", "(CLAUDE.md)"))
@@ -1230,7 +1351,7 @@ class NegativeTests(unittest.TestCase):
             check_agents_links_docs(self.root),
             ["AGENTS.md does not link docs/ARCHITECTURE.md", "AGENTS.md does not link docs/GLOSSARY.md"],
         )
-        self.assertEqual(len(check_links(self.root)), 2)
+        self.assertEqual(len(check_subset(self.root)), 3)
 
     def test_agents_doc_link_to_missing_target_is_not_a_link(self):
         (self.root / "docs" / "GLOSSARY.md").unlink()
@@ -1414,7 +1535,7 @@ class NegativeTests(unittest.TestCase):
     def test_request_flow_steps_only_in_code_block(self):
         self.edit(
             "docs/ARCHITECTURE.md",
-            lambda t: re.sub(r"(## Request flow\n\n)((?:\d\. .*\n)+)", r"\1~~~\n\2~~~\n", t),
+            lambda t: re.sub(r"(## Request flow\n\n)((?:\d\. .*\n)+)", r"\1```\n\2```\n", t),
         )
         self.assertEqual(
             check_architecture_sections(self.root),
@@ -1434,42 +1555,63 @@ class NegativeTests(unittest.TestCase):
                 problems = check_architecture_sections(self.root)
                 self.assertIn("ARCHITECTURE.md '## %s' section is empty" % h, problems)
 
-    def test_assignee_exception_restated_in_architecture(self):
+    def test_assignee_exception_restated_beside_the_field_bullet(self):
+        # No banned word: the allowlist, not a phrase list, catches it.
+        sentence = "The `assigned_to` user does not have to belong to the current family."
         self.edit(
             "docs/ARCHITECTURE.md",
-            lambda t: t + "\nKnown gap: `assigned_to` accepts any integer user id and is not checked against the family.\n",
+            lambda t: t.replace(
+                "under Tenancy).\n", "under Tenancy).\n- " + sentence + "\n", 1
+            ),
         )
-        self.assertEqual(
-            check_assignee_owner(self.root),
-            ["docs/ARCHITECTURE.md restates the assigned_to exception instead of pointing to AGENTS.md"],
-        )
+        problems = check_assignee_owner(self.root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("names assigned_to outside its pinned lines", problems[0])
+        self.assertIn(sentence, problems[0])
 
     def test_assignee_exception_restated_in_each_other_doc(self):
         phrasings = [
             "`assigned_to` is not family-checked.",
             "`assigned_to` accepts any user id.",
-            "`assigned_to` has no family check.",
-            "`assigned_to` can be a cross-family user.",
-            "`assigned_to` is not\nchecked against the family.",
+            "`assigned_to` can be anyone.",
+            "Any user may be the `assigned_to` of a list.",
+            "```\n`assigned_to` may be any user.\n```",
         ]
-        for rel in ["docs/ARCHITECTURE.md", "docs/GLOSSARY.md", "docs/specs/README.md"]:
+        for rel in _docs(self.root):
+            if rel == "AGENTS.md":
+                continue
             for text in phrasings:
                 with self.subTest(doc=rel, text=text):
-                    shutil.copy2(REAL_ROOT / rel, self.root / rel)
+                    for doc in _docs(REAL_ROOT):
+                        shutil.copy2(REAL_ROOT / doc, self.root / doc)
                     self.edit(rel, lambda t: t + "\n" + text + "\n")
-                    self.assertIn(
-                        "%s restates the assigned_to exception instead of pointing to AGENTS.md" % rel,
-                        check_assignee_owner(self.root),
-                    )
+                    problems = check_assignee_owner(self.root)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertTrue(problems[0].startswith(rel + ":"), problems)
+
+    def test_pinned_field_line_reworded_is_reported(self):
+        self.edit(
+            "docs/GLOSSARY.md",
+            lambda t: t.replace("an optional `assigned_to`. Deleting", "an `assigned_to` from any family. Deleting"),
+        )
+        problems = check_assignee_owner(self.root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("docs/GLOSSARY.md:"))
 
     def test_architecture_without_assignee_pointer(self):
-        self.edit(
-            "docs/ARCHITECTURE.md",
-            lambda t: t.replace("[AGENTS.md](../AGENTS.md#tenancy-rule)", "AGENTS.md"),
-        )
+        _, pointer = ASSIGNEE_POINTER
+        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace(pointer + "\n", ""))
         self.assertEqual(
             check_assignee_owner(self.root),
-            ["docs/ARCHITECTURE.md does not point to AGENTS.md for the assigned_to exception"],
+            ["docs/ARCHITECTURE.md does not hold the one pinned pointer to AGENTS.md for the assigned_to exception"],
+        )
+
+    def test_assignee_pointer_only_in_code_block_does_not_count(self):
+        _, pointer = ASSIGNEE_POINTER
+        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace(pointer + "\n", "```\n" + pointer + "\n```\n"))
+        self.assertEqual(
+            check_assignee_owner(self.root),
+            ["docs/ARCHITECTURE.md does not hold the one pinned pointer to AGENTS.md for the assigned_to exception"],
         )
 
     def test_glossary_definition_removed_while_heading_stays(self):
@@ -1500,7 +1642,7 @@ class NegativeTests(unittest.TestCase):
         self.edit(
             "docs/GLOSSARY.md",
             lambda t: re.sub(
-                r"(### family\n)\n(.*?)\n(?=\n### )", r"\1\n~~~\n\2\n~~~\n", t, flags=re.S
+                r"(### family\n)\n(.*?)\n(?=\n### )", r"\1\n```\n\2\n```\n", t, flags=re.S
             ),
         )
         self.assertEqual(terms_undefined(self.root), ["family"])
@@ -1515,7 +1657,7 @@ class NegativeTests(unittest.TestCase):
 
     def test_required_text_only_in_code_block_does_not_count(self):
         # Every extraction goes through the shared stripper: a required fact
-        # moved into a ~~~ example is reported by its own check.
+        # moved into a ``` example is reported by its own check.
         cases = [
             ("docs/ARCHITECTURE.md", "`app/scraper.py`", check_modules, "app/scraper.py"),
             ("docs/ARCHITECTURE.md", "`Spice`", check_models, "Spice"),
@@ -1534,7 +1676,7 @@ class NegativeTests(unittest.TestCase):
                 def move(t):
                     for ln in lines:
                         t = t.replace(ln + "\n", "")
-                    return t + "\n~~~\n" + "\n".join(lines) + "\n~~~\n"
+                    return t + "\n```\n" + "\n".join(lines) + "\n```\n"
 
                 self.edit(rel, move)
                 self.assertTrue(any(expect in p for p in check(self.root)), check(self.root))
