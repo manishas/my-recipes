@@ -36,15 +36,15 @@ A `TaskList` (`task_lists` table): a titled list owned by a family, with a `list
 
 ### task item
 
-A `TaskItem` (`task_items` table): one line on a task list, with `text`, `is_completed`, a `position` and an optional `assigned_to`. It has no `family_id`; it is reached only through its task list.
+A `TaskItem` (`task_items` table): one line on a task list, with `text`, `is_completed`, a `position` and an optional `assigned_to`.
 
 ### list_type
 
-`TaskList.list_type`: a free string with no validation, defaulting to `shopping`. The task page offers `shopping`, `chores` and `other`.
+A free string with no validation. The values the task page offers have one entry each below; the set of values and the one a new list starts with are defined in the code (`app/templates/tasks.html`, `app/models.py`).
 
 ### shopping
 
-A `list_type` value, and the default for a new task list.
+A `list_type` value for shopping lists.
 
 ### chores
 
@@ -52,4 +52,4 @@ A `list_type` value for household chores.
 
 ### other
 
-A `list_type` value for any list that is neither shopping nor chores.
+A `list_type` value for lists that fit no other value.
