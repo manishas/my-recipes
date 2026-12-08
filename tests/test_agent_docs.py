@@ -764,6 +764,70 @@ def check_architecture_sections(root):
     return problems
 
 
+def _router_scoping(root):
+    """For each app/routers/*.py with routes: True when every route takes
+    Depends(require_family), else False. Read with ast, never imported."""
+    out = {}
+    for path in sorted((Path(root) / "app" / "routers").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        routes = []
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if not any(
+                isinstance(d, ast.Call)
+                and isinstance(d.func, ast.Attribute)
+                and isinstance(d.func.value, ast.Name)
+                and d.func.value.id == "router"
+                for d in node.decorator_list
+            ):
+                continue
+            defaults = node.args.defaults + [d for d in node.args.kw_defaults if d]
+            routes.append(
+                any(
+                    isinstance(d, ast.Call)
+                    and isinstance(d.func, ast.Name)
+                    and d.func.id == "Depends"
+                    and any(isinstance(a, ast.Name) and a.id == "require_family" for a in d.args)
+                    for d in defaults
+                )
+            )
+        if routes:
+            out["app/routers/%s.py" % path.stem] = all(routes)
+    return out
+
+
+def check_request_flow_scope(root):
+    """The request-flow step naming `Depends(require_family)` names exactly
+    the routers whose every route takes it; every other router, and the
+    dashboard in app/main.py, is named as an exception in the section."""
+    path = Path(root) / "docs" / "ARCHITECTURE.md"
+    if not path.is_file():
+        return []
+    body = _section(path.read_text(encoding="utf-8"), 2, "Request flow")
+    if body is None:
+        return []
+    steps = [i for i in _list_items(body) if "`Depends(require_family)`" in i]
+    if len(steps) != 1:
+        return ["ARCHITECTURE.md request flow needs one step naming `Depends(require_family)`"]
+    step = steps[0]
+    named = set(re.findall(r"`(app/routers/\w+\.py)`", step))
+    rest = " ".join(_prose_text(body).split()).replace(step, "")
+    problems = []
+    for router, scoped in sorted(_router_scoping(root).items()):
+        if scoped and router not in named:
+            problems.append("ARCHITECTURE.md request flow omits family-scoped router: " + router)
+        if not scoped and router in named:
+            problems.append("ARCHITECTURE.md request flow calls router family-scoped: " + router)
+        if not scoped and "`%s`" % router not in rest:
+            problems.append("ARCHITECTURE.md request flow does not name exception: " + router)
+    for router in sorted(named - set(_router_scoping(root))):
+        problems.append("ARCHITECTURE.md request flow names unknown router: " + router)
+    if "`app/main.py`" not in rest or "dashboard" not in rest.lower():
+        problems.append("ARCHITECTURE.md request flow does not name exception: dashboard in app/main.py")
+    return problems
+
+
 def check_assignee_owner(root):
     """AGENTS.md's tenancy section owns the assigned_to exception. In every
     other doc, each line naming `assigned_to` (code or prose) must be one of
@@ -833,6 +897,7 @@ CHECKS = [
     check_specs_readme,
     check_architecture_headings,
     check_architecture_sections,
+    check_request_flow_scope,
     check_assignee_owner,
     check_schemas_unused,
     check_claude_md,
@@ -1397,7 +1462,14 @@ class NegativeTests(unittest.TestCase):
                 shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
                 link = "[%s](%s)" % (target, target)
                 self.edit("AGENTS.md", lambda t: t.replace(link, "!" + link))
-                self.assertEqual(check_agents_links_docs(self.root), ["AGENTS.md does not link " + target])
+                # The image line is rejected, so the doc fails closed: no
+                # pointer in it counts, the imaged one included.
+                missing = check_agents_links_docs(self.root)
+                self.assertIn("AGENTS.md does not link " + target, missing)
+                self.assertEqual(
+                    missing,
+                    ["AGENTS.md does not link docs/ARCHITECTURE.md", "AGENTS.md does not link docs/GLOSSARY.md"],
+                )
                 problems = check_subset(self.root)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn("(image)", problems[0])
@@ -1635,6 +1707,63 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(
             check_architecture_sections(self.root),
             ["ARCHITECTURE.md request flow has 0 steps, needs at least 5"],
+        )
+
+    def test_request_flow_scope_matches_router_dependencies(self):
+        step2 = "2. On a family-scoped route (every route in "
+        # (edit, expected problems): each way the flow can overstate or drop scope.
+        cases = [
+            (
+                lambda t: t.replace(
+                    "`app/routers/calendar.py` and `app/routers/tasks.py`",
+                    "`app/routers/calendar.py`, `app/routers/tasks.py` and `app/routers/auth.py`",
+                ),
+                ["ARCHITECTURE.md request flow calls router family-scoped: app/routers/auth.py"],
+            ),
+            (
+                lambda t: t.replace("`app/routers/calendar.py` and ", ""),
+                ["ARCHITECTURE.md request flow omits family-scoped router: app/routers/calendar.py"],
+            ),
+            (
+                lambda t: t.replace("`app/routers/family_routes.py` takes", "The family router takes"),
+                ["ARCHITECTURE.md request flow does not name exception: app/routers/family_routes.py"],
+            ),
+            (
+                lambda t: t.replace("The dashboard (`/` in `app/main.py`) resolves the user by hand. ", ""),
+                ["ARCHITECTURE.md request flow does not name exception: dashboard in app/main.py"],
+            ),
+            (
+                lambda t: re.sub(
+                    r"2\. On a family-scoped route.*\n",
+                    "2. The router function receives `Form` parameters, `Depends(get_db)` and "
+                    "`Depends(require_family)`.\n",
+                    t,
+                ),
+                [
+                    "ARCHITECTURE.md request flow omits family-scoped router: app/routers/calendar.py",
+                    "ARCHITECTURE.md request flow omits family-scoped router: app/routers/recipes.py",
+                    "ARCHITECTURE.md request flow omits family-scoped router: app/routers/tasks.py",
+                ],
+            ),
+        ]
+        self.assertIn(step2, (REAL_ROOT / "docs/ARCHITECTURE.md").read_text(encoding="utf-8"))
+        for i, (fn, expected) in enumerate(cases):
+            with self.subTest(case=i):
+                shutil.copy2(REAL_ROOT / "docs/ARCHITECTURE.md", self.root / "docs/ARCHITECTURE.md")
+                self.edit("docs/ARCHITECTURE.md", fn)
+                self.assertEqual(check_request_flow_scope(self.root), expected)
+
+    def test_router_dropping_require_family_leaves_flow_stale(self):
+        self.edit(
+            "app/routers/tasks.py",
+            lambda t: t.replace("Depends(require_family)", "Depends(get_current_user)", 1),
+        )
+        self.assertEqual(
+            check_request_flow_scope(self.root),
+            [
+                "ARCHITECTURE.md request flow calls router family-scoped: app/routers/tasks.py",
+                "ARCHITECTURE.md request flow does not name exception: app/routers/tasks.py",
+            ],
         )
 
     def test_every_architecture_section_must_hold_content(self):
