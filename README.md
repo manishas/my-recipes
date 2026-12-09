@@ -48,6 +48,12 @@ Then open [http://localhost:8000](http://localhost:8000) in your browser.
 - Add locations to events
 - Edit and delete events
 
+### 📋 Tasks
+- Shared task lists for the family, such as shopping lists and chores (list kinds and details: see [For contributors](#for-contributors))
+- Add items to a list and check them off as they get done
+- Assign a list or an item to a family member
+- Delete items and lists
+
 ### 🏠 Dashboard
 - Quick links to all features
 - Upcoming events at a glance
@@ -59,3 +65,7 @@ Then open [http://localhost:8000](http://localhost:8000) in your browser.
 - **Auth:** passlib + bcrypt, Starlette SessionMiddleware
 - **Frontend:** Jinja2 templates, vanilla CSS/JS
 - **Scraping:** recipe-scrapers library + BeautifulSoup JSON-LD fallback
+
+## For contributors
+
+Working on the code (or as an agent)? Read [AGENTS.md](AGENTS.md) first: it has the tenancy rule, schema-change rule, how to test, and where specs live ([docs/specs/README.md](docs/specs/README.md)).
