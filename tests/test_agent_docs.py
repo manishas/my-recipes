@@ -133,8 +133,16 @@ TENANCY_OWNER_STATEMENTS = [
     r"\breached only through\b|\bthrough (?:a|the) parent\b",
 ]
 
-# The list_type values and default are owned by the code: the select named
-# list_type in this template (values) and the model and router (default).
+# AGENTS.md's Tasks feature section names the list_type values and default;
+# they are checked against the code: the select named list_type in this
+# template (values) and the model column and router Form (default).
+TASKS_HEADING = "Tasks feature"
+AGENTS_LIST_TYPE_DEFAULT_RE = re.compile(r"`list_type`[^.]*?\.\s*It defaults to `([^`]+)`")
+AGENTS_LIST_TYPE_VALUES_RE = re.compile(r"offers the values ((?:`[^`]+`(?:,\s*|\s+and\s+)?)+)")
+LIST_TYPE_DEFAULT_SOURCES = [
+    ("app/models.py", re.compile(r'\blist_type\s*:[^\n]*mapped_column\([^\n]*\bdefault="([^"]*)"')),
+    ("app/routers/tasks.py", re.compile(r'\blist_type\s*:\s*str\s*=\s*Form\(\s*"([^"]*)"')),
+]
 LIST_TYPE_TEMPLATE = "app/templates/tasks.html"
 LIST_TYPE_SELECT_RE = re.compile(r'<select\b[^>]*\bname="list_type"[^>]*>(.*?)</select>', re.S)
 OPTION_VALUE_RE = re.compile(r'<option\b[^>]*\bvalue="([^"]*)"')
@@ -1076,17 +1084,69 @@ def check_tenancy_owner(root):
     return problems
 
 
+def list_type_code_defaults(root):
+    """{owner path: default} for the list_type defaults in the model column
+    and the router's Form; an owner whose default cannot be read is absent."""
+    found = {}
+    for rel, rx in LIST_TYPE_DEFAULT_SOURCES:
+        path = Path(root) / rel
+        if path.is_file():
+            m = rx.search(path.read_text(encoding="utf-8"))
+            if m:
+                found[rel] = m.group(1)
+    return found
+
+
+def agents_list_type_statement(root):
+    """(values, default) AGENTS.md's Tasks feature section names for
+    list_type, each None when the section or that statement is missing."""
+    path = Path(root) / "AGENTS.md"
+    if not path.is_file():
+        return None, None
+    body = _section(path.read_text(encoding="utf-8"), 2, TASKS_HEADING)
+    if body is None:
+        return None, None
+    folded = " ".join(body.split())
+    d = AGENTS_LIST_TYPE_DEFAULT_RE.search(folded)
+    v = AGENTS_LIST_TYPE_VALUES_RE.search(folded)
+    values = re.findall(r"`([^`]+)`", v.group(1)) if v else None
+    return values, (d.group(1) if d else None)
+
+
 def check_list_type_docs(root):
-    """The code owns the list_type values and default. The template's select
-    must yield options (fail closed); AGENTS.md and ARCHITECTURE.md name no
-    option as a backticked value; the glossary list_type and value entries
+    """AGENTS.md's Tasks feature section names the list_type values and its
+    default (claim 1.9). The values must equal the option values of the
+    template's list_type select and the default must equal the model's
+    column default and the router's Form default; each side fails closed when
+    it cannot be read. ARCHITECTURE.md names no option as a backticked value
+    (AGENTS.md owns the list), and the glossary list_type and value entries
     claim no default. (The glossary's value entries are check_glossary's,
     from the closed set GLOSSARY_TERMS.)"""
     options = list_type_options(root)
     if not options:
         return ["%s has no list_type select with options" % LIST_TYPE_TEMPLATE]
     problems = []
-    for rel in ("AGENTS.md", "docs/ARCHITECTURE.md"):
+    values, default = agents_list_type_statement(root)
+    if values is None:
+        problems.append("AGENTS.md '## %s' does not name the list_type values" % TASKS_HEADING)
+    elif values != options:
+        problems.append(
+            "AGENTS.md names list_type values %s; %s offers %s" % (values, LIST_TYPE_TEMPLATE, options)
+        )
+    code_defaults = list_type_code_defaults(root)
+    for rel, _ in LIST_TYPE_DEFAULT_SOURCES:
+        if rel not in code_defaults:
+            problems.append("%s: list_type default not found" % rel)
+    if default is None:
+        problems.append("AGENTS.md '## %s' does not name the list_type default" % TASKS_HEADING)
+    else:
+        for rel, code_default in sorted(code_defaults.items()):
+            if code_default != default:
+                problems.append(
+                    "AGENTS.md says list_type defaults to `%s`; %s defaults to `%s`"
+                    % (default, rel, code_default)
+                )
+    for rel in ("docs/ARCHITECTURE.md",):
         if not (Path(root) / rel).is_file():
             continue
         for lineno, line in _prose_lines(_read(root, rel)):
@@ -2328,11 +2388,61 @@ class NegativeTests(unittest.TestCase):
         self.assertGreaterEqual(len(options), 2)
         cases = [
             (
-                "option backticked in AGENTS.md",
-                lambda: self.edit("AGENTS.md", lambda t: t + "\nNew lists are `%s`.\n" % options[0]),
+                "a value missing from AGENTS.md",
+                lambda: self.edit("AGENTS.md", lambda t: t.replace("`shopping`, `chores` and `other`", "`shopping` and `chores`")),
                 check_list_type_docs,
-                ["AGENTS.md:%d names list_type value `%s`; the code owns the values"
-                 % (len(_read(REAL_ROOT, "AGENTS.md").splitlines()) + 2, options[0])],
+                ["AGENTS.md names list_type values ['shopping', 'chores']; %s offers %s"
+                 % (LIST_TYPE_TEMPLATE, options)],
+            ),
+            (
+                "an extra value in AGENTS.md",
+                lambda: self.edit(
+                    "AGENTS.md", lambda t: t.replace("`chores` and `other`", "`chores`, `errands` and `other`")
+                ),
+                check_list_type_docs,
+                ["AGENTS.md names list_type values ['shopping', 'chores', 'errands', 'other']; %s offers %s"
+                 % (LIST_TYPE_TEMPLATE, options)],
+            ),
+            (
+                "an option added to the template",
+                lambda: self.edit(
+                    LIST_TYPE_TEMPLATE,
+                    lambda t: t.replace("</select>", '<option value="errands">E</option>\n      </select>', 1),
+                ),
+                check_list_type_docs,
+                ["AGENTS.md names list_type values %s; %s offers %s"
+                 % (options, LIST_TYPE_TEMPLATE, options + ["errands"])],
+            ),
+            (
+                "a wrong default in AGENTS.md",
+                lambda: self.edit("AGENTS.md", lambda t: t.replace("It defaults to `shopping`", "It defaults to `chores`")),
+                check_list_type_docs,
+                ["AGENTS.md says list_type defaults to `chores`; app/models.py defaults to `shopping`",
+                 "AGENTS.md says list_type defaults to `chores`; app/routers/tasks.py defaults to `shopping`"],
+            ),
+            (
+                "the model default changed",
+                lambda: self.edit("app/models.py", lambda t: t.replace('default="shopping"', 'default="other"')),
+                check_list_type_docs,
+                ["AGENTS.md says list_type defaults to `shopping`; app/models.py defaults to `other`"],
+            ),
+            (
+                "the router default unreadable",
+                lambda: self.edit("app/routers/tasks.py", lambda t: t.replace('Form("shopping")', "Form(DEFAULT)")),
+                check_list_type_docs,
+                ["app/routers/tasks.py: list_type default not found"],
+            ),
+            (
+                "AGENTS.md names no values and no default",
+                lambda: self.edit(
+                    "AGENTS.md",
+                    lambda t: t.replace("It defaults to `shopping`", "It has a default").replace(
+                        "offers the values", "offers some values like"
+                    ),
+                ),
+                check_list_type_docs,
+                ["AGENTS.md '## Tasks feature' does not name the list_type values",
+                 "AGENTS.md '## Tasks feature' does not name the list_type default"],
             ),
             (
                 "option backticked in ARCHITECTURE.md",
@@ -2365,7 +2475,8 @@ class NegativeTests(unittest.TestCase):
         ]
         for label, breaks, check, expected in cases:
             with self.subTest(case=label):
-                for rel in ("AGENTS.md", "docs/ARCHITECTURE.md", "docs/GLOSSARY.md", LIST_TYPE_TEMPLATE):
+                for rel in ("AGENTS.md", "docs/ARCHITECTURE.md", "docs/GLOSSARY.md", LIST_TYPE_TEMPLATE,
+                            "app/models.py", "app/routers/tasks.py"):
                     shutil.copy2(REAL_ROOT / rel, self.root / rel)
                 breaks()
                 self.assertEqual(check(self.root), expected)

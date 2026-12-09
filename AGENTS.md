@@ -57,7 +57,7 @@ The session secret is hard-coded in `SessionMiddleware(secret_key=...)` at `app/
 Code: `app/routers/tasks.py` (prefix `/tasks`), models `TaskList` and `TaskItem` in `app/models.py`.
 
 - Scoping follows the tenancy rule above.
-- `list_type` is a free string and is not validated. Its values and its default are owned by the code (the select in `app/templates/tasks.html`, defaults in `app/models.py` and `app/routers/tasks.py`); no doc lists them.
+- `list_type` is a free string and is not validated. It defaults to `shopping` (`app/models.py:207`, `app/routers/tasks.py:55`). The UI offers the values `shopping`, `chores` and `other` (the select in `app/templates/tasks.html`); `docs/GLOSSARY.md` defines each.
 - Each list and each item has an optional assignee, `assigned_to`, a user id (see the known gap in the router table).
 
 ## Other notes

@@ -9,7 +9,7 @@ Every module is listed by its full path. `app/auth.py` (password and session hel
 - `app/main.py`: creates the FastAPI app, adds `SessionMiddleware`, mounts `/static`, includes the routers in this order: auth, family_routes, recipes, calendar, tasks. It sets up rotating logs in `logs/app.log`, calls `Base.metadata.create_all` at startup, turns `_LoginRequired` into a redirect to `/login` and `_FamilyRequired` into a redirect to `/family`, and serves the dashboard at `/`. The session secret is covered in `AGENTS.md`, not here; `tests/test_agent_docs.py` checks that note against `app/main.py`.
 - `app/database.py`: the SQLite engine (`sqlite:///./recipes.db`, relative to the working directory), `SessionLocal`, `Base` and the `get_db` dependency.
 - `app/auth.py`: bcrypt hashing, `get_current_user` (reads `user_id` from the session), `require_login` and `require_family`.
-- `app/family.py`: `get_family_members`, `get_family_names` and `get_member_color`, all keyed by `family_id`. Each opens its own `SessionLocal`.
+- `app/family.py`: `get_family_members`, `get_family_names` and `get_member_color`, all keyed by `family_id`. `get_family_members` opens its own `SessionLocal`; `get_family_names` and `get_member_color` call it.
 - `app/models.py`: the SQLAlchemy models (see Data model).
 - `app/scraper.py`: fetches a recipe URL and extracts it (see Scraper pipeline).
 - `app/schemas.py`: Pydantic models that nothing imports; it is unused.
