@@ -49,7 +49,7 @@ Then open [http://localhost:8000](http://localhost:8000) in your browser.
 - Edit and delete events
 
 ### 📋 Tasks
-- Shared task lists for the family: shopping, chores, or other
+- Shared task lists for the family, such as shopping lists and chores (list kinds and details: see [For contributors](#for-contributors))
 - Add items to a list and check them off as they get done
 - Assign a list or an item to a family member
 - Delete items and lists

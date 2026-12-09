@@ -19,7 +19,7 @@ Every read or write of top-level tenant data (recipes, events, task lists) filte
 
 ## Schema changes
 
-`Base.metadata.create_all` (`app/main.py:71`, at startup) only creates tables that are missing. It never adds or alters a column. So a model change that adds or changes a column does not reach an existing `recipes.db` (SQLite, `sqlite:///./recipes.db` in the working directory, gitignored). Upgrade that file by hand, back it up first, and say in the change how to upgrade it.
+`Base.metadata.create_all` (`app/main.py:71`, at startup) only creates tables that are missing. It never adds or alters a column. So a model change that adds or changes a column does not reach an existing `recipes.db` (the SQLite file named by `SQLALCHEMY_DATABASE_URL` in `app/database.py`, in the working directory, gitignored). Upgrade that file by hand, back it up first, and say in the change how to upgrade it.
 
 - Adding a column: `ALTER TABLE ... ADD COLUMN`, which SQLite runs in place. The new column must be nullable or have a default.
 - Changing a column (its type, nullability, default or foreign key): SQLite's `ALTER TABLE` cannot do this in place. Rebuild the table with SQLite's procedure below: rehearse it first, then cut over.
