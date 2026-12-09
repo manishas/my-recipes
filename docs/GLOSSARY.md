@@ -12,7 +12,7 @@ A `User` whose `family_id` is that family's id (`User`, `app/models.py:26`). A u
 
 ### invite code
 
-The short random string on `Family.invite_code`, generated when a family is created (`app/routers/family_routes.py`). A user joins a family by submitting it. Which lookups may cross families is owned by the tenancy rule in [AGENTS.md](../AGENTS.md#tenancy-rule).
+The short random string on `Family.invite_code`, generated when a family is created (`app/routers/family_routes.py`). A user joins a family by submitting it. Which lookups may cross families is in the router table in [ARCHITECTURE.md](ARCHITECTURE.md#tenancy).
 
 ### tools
 
@@ -40,7 +40,7 @@ A `TaskItem` (`task_items` table): one line on a task list, with `text`, `is_com
 
 ### list_type
 
-A free string with no validation. The values the task page offers have one entry each below; the set of values and the one a new list starts with are defined in the code (`app/templates/tasks.html`, `app/models.py`).
+A free string with no validation. Each value below has its own entry; the set of values the task page offers and the one a new list starts with are defined in the code (`app/templates/tasks.html`, `app/models.py`).
 
 ### shopping
 

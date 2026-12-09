@@ -29,7 +29,7 @@ Every module is listed by its full path. `app/auth.py` (password and session hel
 4. The router queries SQLAlchemy, scoped under the tenancy rule: [AGENTS.md](../AGENTS.md#tenancy-rule).
 5. It returns a `TemplateResponse`, or a 303 redirect, often with a `?message=` text.
 
-Three parts do not take `Depends(require_family)`: `app/routers/auth.py`, `app/routers/family_routes.py` and the dashboard (`/` in `app/main.py`). How each is scoped, and why, is owned by [AGENTS.md](../AGENTS.md#tenancy-rule).
+Three parts do not take `Depends(require_family)`: `app/routers/auth.py`, `app/routers/family_routes.py` and the dashboard (`/` in `app/main.py`). How each is scoped, and why, is in the router table under Tenancy.
 
 ## Data model
 
@@ -44,7 +44,18 @@ All models are in `app/models.py`. Tables are created by `create_all` only; ther
 
 ## Tenancy
 
-Tenancy is owned by [AGENTS.md](../AGENTS.md#tenancy-rule): the family filter rule, its exceptions and the known `assigned_to` gap. This file does not restate them.
+The general rule is in [AGENTS.md](../AGENTS.md#tenancy-rule). This section owns how each router applies it: the table below is the only per-router copy, with one row per file in `app/routers/` and one for the dashboard.
+
+Insert rule: a create route sets `family_id` from the current user (`current_user.family_id`, from `require_family`), never from the request (no form field, query parameter or path segment names the family).
+
+| Part | Reads | Creates | Notes |
+|---|---|---|---|
+| `app/routers/auth.py` | Users by username or email, globally: no tenant exists yet at login or register. | `register` creates a `User` with no `family_id`. | No `require_family`: it serves signed-out users. |
+| `app/routers/family_routes.py` | The family and its members by the user's own `family_id`. `join` looks a `Family` up by invite code, the one intended cross-family lookup. | `create` makes a `Family` and sets the creator's `family_id` to it; `join` sets it to the invited family; `leave` clears it. | Uses `get_current_user`, not `require_family`, because it serves users who have no family yet. |
+| `app/routers/recipes.py` | Every route filters `Recipe.family_id == current_user.family_id` (list, duplicate check, view, image, edit, delete). `Ingredient`, `Direction`, `Tool` and `Spice` rows are reached through the loaded recipe. | `add` sets `family_id=current_user.family_id` (`app/routers/recipes.py:105`). | `Depends(require_family)` on every route. |
+| `app/routers/calendar.py` | Every route filters `Event.family_id == current_user.family_id` (month, day, edit, delete). The member filter is a substring match on the names string. | `add` sets `family_id=current_user.family_id` (`app/routers/calendar.py:178`). | `Depends(require_family)` on every route. |
+| `app/routers/tasks.py` | Lists filter `TaskList.family_id == current_user.family_id`; items are reached through the loaded list; members filter `User.family_id`. | `add` sets `family_id=current_user.family_id` (`app/routers/tasks.py:66`); an item takes the `task_list_id` of the loaded list. | Known gap: `assigned_to` (`app/routers/tasks.py:61,151`) accepts any user id and is not checked against the family. Do not rely on it to isolate users; it is documented, not fixed. |
+| dashboard (`app/main.py`) | Recipes, events and task lists filtered by the user's `family_id`. | Nothing. | Resolves the user by hand: it calls `get_current_user` and checks `family_id is None` itself, because it opens its own session instead of using `Depends`. Keep that check when you edit it. |
 
 ## Tasks
 

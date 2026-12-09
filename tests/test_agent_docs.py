@@ -53,21 +53,24 @@ REQUEST_FLOW_STEPS = [
     ("template response", r"`TemplateResponse`"),
 ]
 
-# The assigned_to exception is owned by AGENTS.md's tenancy section. Outside
-# that section (located by heading position, never by matching its text), a
-# line naming `assigned_to` must be one of these pinned lines (an allowlist,
-# not a phrase denylist): the field-only mentions, and the one pointer to
-# AGENTS.md's tenancy rule, which docs/ARCHITECTURE.md must hold. A new or
-# changed line naming the field fails until it is reviewed here.
+# The assigned_to exception is owned by the router table in
+# docs/ARCHITECTURE.md's Tenancy section. Outside that section (located by
+# heading position, never by matching its text), a line naming `assigned_to`
+# must be one of these pinned lines (an allowlist, not a phrase denylist):
+# the field-only mentions, and the one pointer to the table, which AGENTS.md
+# must hold. A new or changed line naming the field fails until it is
+# reviewed here.
 ASSIGNEE_POINTER = (
-    "docs/ARCHITECTURE.md",
-    "Tenancy is owned by [AGENTS.md](../AGENTS.md#tenancy-rule): the family filter rule, "
-    "its exceptions and the known `assigned_to` gap. This file does not restate them.",
+    "AGENTS.md",
+    "- Per router: how each one reads and creates rows (the insert rule for create routes), "
+    "the parts that do not use `require_family`, and the known `assigned_to` gap are in the "
+    "one router table, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#tenancy). Read it before "
+    "you add or change a route, and add a row when you add a router.",
 )
 ASSIGNEE_FIELD_LINES = {
     "AGENTS.md": [
         "- Each list and each item has an optional assignee, `assigned_to`, a user id "
-        "(see the known gap in the tenancy rule).",
+        "(see the known gap in the router table).",
     ],
     "docs/ARCHITECTURE.md": [
         "- `TaskList` (`task_lists`): has `family_id`, a `list_type`, and an optional "
@@ -86,13 +89,39 @@ ASSIGNEE_FIELD_LINES = {
     ],
 }
 
-# The tenancy rule, its exceptions and the assigned_to gap are owned by
-# AGENTS.md's '## Tenancy rule' section. Every other doc points there with
-# this exact link target and states none of the rule.
+# Tenancy has two owners, each one section, located by heading position:
+# AGENTS.md's '## Tenancy rule' owns the general rule; docs/ARCHITECTURE.md's
+# '## Tenancy' owns the one router-by-router table (reads, creates, the insert
+# rule, the exceptions and the assigned_to gap). Other docs link the rule
+# with this exact target and state none of it.
 TENANCY_TARGET = "../AGENTS.md#tenancy-rule"
-TENANCY_POINTER_MAX_LINES = 2
+TENANCY_OWNERS = {"AGENTS.md": "Tenancy rule", "docs/ARCHITECTURE.md": "Tenancy"}
+# AGENTS.md's Tenancy rule section links the table with this target.
+TENANCY_TABLE_TARGET = "docs/ARCHITECTURE.md#tenancy"
+# The insert rule, stated in ARCHITECTURE.md's Tenancy section (folded).
+TENANCY_INSERT_RULE = (
+    r"insert rule: a create route sets `family_id` from the current user\b.*?, never from the request\b"
+)
+# Facts the table must hold, each in the row whose first cell names `key`.
+TENANCY_ROW_RULES = [
+    (
+        "assigned_to gap",
+        "`app/routers/tasks.py`",
+        r"known gap: `assigned_to`.*? accepts any user id and is not checked against the family",
+    ),
+    (
+        "dashboard resolves the user by hand",
+        "dashboard",
+        r"resolves the user by hand: it calls `get_current_user` and checks `family_id is None`",
+    ),
+    (
+        "family routes use get_current_user",
+        "`app/routers/family_routes.py`",
+        r"uses `get_current_user`, not `require_family`, because it serves users who have no family yet",
+    ),
+]
 # Case-insensitive; one prose line of any guarded doc outside the owner
-# section matching any of these restates the rule. The first allows a dotted,
+# sections matching any of these restates the rule. The first allows a dotted,
 # backticked name (`current_user.family_id`, `Recipe.family_id`): the `?` and
 # (?:\w+\.)* consume the name's own dots, while [^.`] stops at a sentence end.
 TENANCY_OWNER_STATEMENTS = [
@@ -129,6 +158,22 @@ SCHEMA_RULES = [
     ("integrity check", re.escape("`PRAGMA integrity_check`")),
     ("foreign key check", re.escape("`PRAGMA foreign_key_check`")),
     ("never delete recipes.db", r"deleting `recipes\.db`[^.]*loses every family's data"),
+    # Cutover: writers stopped, an untouched backup, a fresh snapshot, and
+    # never the rehearsal copy.
+    ("stop all writers", r"stop the app, so no writer is left"),
+    ("untouched backup", r"keep an untouched backup of `recipes\.db`"),
+    ("fresh snapshot at cutover", r"take a fresh snapshot of `recipes\.db`[^.]*with the app stopped"),
+    ("never promote the rehearsal copy", r"never promote the rehearsal copy"),
+]
+# SQLite's table rebuild, each step found after the previous one (folded,
+# case-insensitive), so a step removed or moved out of order is reported.
+SCHEMA_REBUILD_SEQUENCE = [
+    ("begin transaction", r"\bbegin a transaction\b"),
+    ("create the new table", r"\bcreate the new table\b"),
+    ("copy the rows", r"\bcopy the rows into it from the old table\b"),
+    ("drop the old table", r"\bdrop the old table\b"),
+    ("rename the new table", r"\brename the new table to the old name\b"),
+    ("commit", r"\bcommit the transaction\b"),
 ]
 # A sentence naming ALTER TABLE beside a change to a column must say it
 # cannot be done; any other such sentence presents it as able to.
@@ -148,18 +193,6 @@ TENANCY_RULES = [
         "child rows through a filtered parent",
         r"child rows[^.]*? carry no `family_id`[^.]*\. reach them only through a parent loaded with the family filter",
     ),
-    (
-        "dashboard resolves the user by hand",
-        r"the dashboard \([^)]*\) resolves the user by hand: it calls `get_current_user` and checks `family_id is None`",
-    ),
-    (
-        "family routes use get_current_user",
-        r"the family routes \([^)]*\) use `get_current_user`, not `require_family`, because they serve users who have no family yet",
-    ),
-    (
-        "assigned_to gap",
-        r"known gap: `assigned_to`.*? accepts any user id and is not checked against the family",
-    ),
 ]
 
 # The specs README: its intro says where specs live; its Naming section says
@@ -177,8 +210,8 @@ SECRET_HEADING = "Session secret"
 
 AGENTS_LINKS = ["docs/ARCHITECTURE.md", "docs/GLOSSARY.md"]
 
-# The static terms; the list_type values are added from the code by
-# list_type_options, so a new option needs its own entry.
+# The closed set of thirteen terms the glossary must define, whatever the
+# template offers today: a retired option can still be stored in old rows.
 GLOSSARY_TERMS = [
     "family",
     "member",
@@ -187,6 +220,9 @@ GLOSSARY_TERMS = [
     "modified",
     "family members",
     "list_type",
+    "shopping",
+    "chores",
+    "other",
     "task list",
     "task item",
     "invite code",
@@ -753,19 +789,15 @@ def list_type_options(root):
     return OPTION_VALUE_RE.findall(m.group(1)) if m else []
 
 
-def _glossary_terms(root):
-    return GLOSSARY_TERMS + [o for o in list_type_options(root) if o not in GLOSSARY_TERMS]
-
-
 def terms_missing(root):
-    """Glossary terms (the static ones and each list_type option) that are not
-    an entry name (a heading or a leading bold term), compared exactly: a word
-    inside another entry does not count."""
+    """Glossary terms (the closed set GLOSSARY_TERMS, whatever the template
+    offers) that are not an entry name (a heading or a leading bold term),
+    compared exactly: a word inside another entry does not count."""
     path = Path(root) / "docs" / "GLOSSARY.md"
     if not path.is_file():
         return []
     names = _entry_names(path.read_text(encoding="utf-8"))
-    return [t for t in _glossary_terms(root) if t not in names]
+    return [t for t in GLOSSARY_TERMS if t not in names]
 
 
 def terms_undefined(root):
@@ -774,7 +806,7 @@ def terms_undefined(root):
     if not path.is_file():
         return []
     entries = _entries(path.read_text(encoding="utf-8"))
-    return [t for t in _glossary_terms(root) if t in entries and not re.search(r"\w", entries[t])]
+    return [t for t in GLOSSARY_TERMS if t in entries and not re.search(r"\w", entries[t])]
 
 
 def check_modules(root):
@@ -908,21 +940,25 @@ def check_request_flow_scope(root):
     return problems
 
 
-def _guarded_lines(root, rel):
-    """(lineno, kind, line) of every line of `rel`, with AGENTS.md's owning
-    tenancy section blanked by position."""
+def _guarded_lines(root, rel, owners):
+    """(lineno, kind, line) of every line of `rel`, with its owning section
+    (owners[rel], a level-2 heading) blanked by position."""
     text = _read(root, rel)
-    if rel == "AGENTS.md":
-        return _lines_outside_section(text, 2, TENANCY_HEADING)
+    if rel in owners:
+        return _lines_outside_section(text, 2, owners[rel])
     return [(n, kind, line) for n, kind, line, _ in _scan(text)]
 
 
+# The assigned_to exception's one owner: the router table.
+ASSIGNEE_OWNERS = {"docs/ARCHITECTURE.md": "Tenancy"}
+
+
 def check_assignee_owner(root):
-    """AGENTS.md's tenancy section owns the assigned_to exception. Everywhere
-    else (AGENTS.md outside that section included), each line naming
-    `assigned_to` (code or prose) must be one of the pinned lines for that doc,
-    and docs/ARCHITECTURE.md must hold the pointer line as prose. Any other
-    wording, restating or not, is reported."""
+    """docs/ARCHITECTURE.md's Tenancy section (the router table) owns the
+    assigned_to exception. Everywhere else (AGENTS.md's tenancy rule
+    included), each line naming `assigned_to` (code or prose) must be one of
+    the pinned lines for that doc, and AGENTS.md must hold the pointer line as
+    prose. Any other wording, restating or not, is reported."""
     problems = []
     pointer_doc, pointer = ASSIGNEE_POINTER
     for rel in _docs(root):
@@ -930,41 +966,97 @@ def check_assignee_owner(root):
         allowed = set(ASSIGNEE_FIELD_LINES.get(rel, []))
         if rel == pointer_doc:
             allowed.add(pointer)
-        for lineno, _, line in _guarded_lines(root, rel):
+        for lineno, _, line in _guarded_lines(root, rel, ASSIGNEE_OWNERS):
             if "assigned_to" in line and line not in allowed:
                 problems.append(
                     "%s:%d names assigned_to outside its pinned lines (the exception is "
-                    "owned by AGENTS.md's tenancy rule): %s" % (rel, lineno, line.strip())
+                    "owned by the router table in docs/ARCHITECTURE.md): %s" % (rel, lineno, line.strip())
                 )
         if rel == pointer_doc:
             if [ln for _, ln in _prose_lines(text)].count(pointer) != 1:
                 problems.append(
-                    "%s does not hold the one pinned pointer to AGENTS.md for the "
+                    "%s does not hold the one pinned pointer to the router table for the "
                     "assigned_to exception" % rel
                 )
     return problems
 
 
+def _table_rows(body):
+    """The cells of each table row in a section body (prose lines starting
+    with `|`), the separator row skipped."""
+    rows = []
+    for line in body.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if all(re.fullmatch(r":?-+:?", c) for c in cells):
+            continue
+        rows.append(cells)
+    return rows
+
+
+def _router_files(root):
+    """app/routers/<stem>.py of every router module, __init__ excluded."""
+    return [
+        "app/routers/%s.py" % p.stem
+        for p in sorted((Path(root) / "app" / "routers").glob("*.py"))
+        if p.stem != "__init__"
+    ]
+
+
+def check_tenancy_table(root):
+    """docs/ARCHITECTURE.md's Tenancy section is the one router table: it
+    links AGENTS.md's rule, states the insert rule, has a row (first cell) for
+    each router file found by glob and none for a file that does not exist,
+    and holds the exceptions and the assigned_to gap in their rows. AGENTS.md's
+    tenancy rule links the table and holds no per-router row."""
+    problems = []
+    arch = Path(root) / "docs" / "ARCHITECTURE.md"
+    body = _section(arch.read_text(encoding="utf-8"), 2, "Tenancy") if arch.is_file() else None
+    if body is not None:
+        if TENANCY_TARGET not in [t for _, t in _link_targets(body)]:
+            problems.append("ARCHITECTURE.md Tenancy section does not link " + TENANCY_TARGET)
+        if not re.search(TENANCY_INSERT_RULE, " ".join(body.split()), re.I):
+            problems.append("ARCHITECTURE.md Tenancy section lacks the insert rule")
+        rows = _table_rows(body)
+        if not rows:
+            problems.append("ARCHITECTURE.md Tenancy section has no router table")
+        firsts = [r[0] for r in rows]
+        routers = _router_files(root)
+        for router in routers:
+            if not any("`%s`" % router in f for f in firsts):
+                problems.append("ARCHITECTURE.md tenancy table has no row for router: " + router)
+        for f in firsts:
+            for named in re.findall(r"`(app/routers/\w+\.py)`", f):
+                if named not in routers:
+                    problems.append("ARCHITECTURE.md tenancy table has a row for unknown router: " + named)
+        for label, key, rx in TENANCY_ROW_RULES:
+            row = next((" ".join(r) for r in rows if key in r[0]), "")
+            if not re.search(rx, " ".join(row.split()), re.I):
+                problems.append("ARCHITECTURE.md tenancy table lacks: " + label)
+    agents = Path(root) / "AGENTS.md"
+    rule = _section(agents.read_text(encoding="utf-8"), 2, TENANCY_HEADING) if agents.is_file() else None
+    if rule is not None:
+        if TENANCY_TABLE_TARGET not in [t for _, t in _link_targets(rule)]:
+            problems.append("AGENTS.md tenancy rule does not link " + TENANCY_TABLE_TARGET)
+        for line in rule.splitlines():
+            if line.startswith("|") or re.search(r"`app/routers/\w+\.py", line):
+                problems.append(
+                    "AGENTS.md tenancy rule restates a router row owned by docs/ARCHITECTURE.md: "
+                    + line.strip()
+                )
+    return problems
+
+
 def check_tenancy_owner(root):
-    """AGENTS.md's tenancy section owns the rule. ARCHITECTURE.md's Tenancy
-    section is a short pointer to it; request-flow step 4 and the glossary
-    'family' entry link it; no prose line elsewhere states the rule."""
+    """AGENTS.md's tenancy section owns the rule and ARCHITECTURE.md's Tenancy
+    section the router table; request-flow step 4 and the glossary 'family'
+    entry link the rule; no prose line elsewhere states it."""
     problems = []
     link = "](%s)" % TENANCY_TARGET
     arch = Path(root) / "docs" / "ARCHITECTURE.md"
     if arch.is_file():
-        text = arch.read_text(encoding="utf-8")
-        body = _section(text, 2, "Tenancy")
-        if body is not None:
-            lines = [ln for ln in body.splitlines() if ln.strip()]
-            if len(lines) > TENANCY_POINTER_MAX_LINES:
-                problems.append(
-                    "ARCHITECTURE.md Tenancy section has %d prose lines; it may only point to AGENTS.md"
-                    % len(lines)
-                )
-            if TENANCY_TARGET not in [t for _, t in _link_targets(body)]:
-                problems.append("ARCHITECTURE.md Tenancy section does not link " + TENANCY_TARGET)
-        flow = _section(text, 2, "Request flow")
+        flow = _section(arch.read_text(encoding="utf-8"), 2, "Request flow")
         step4 = REQUEST_FLOW_STEPS[3][1]
         if flow is not None and not any(re.search(step4, i) for i in _list_items(flow)):
             problems.append("ARCHITECTURE.md request flow step 4 does not link " + TENANCY_TARGET)
@@ -972,7 +1064,7 @@ def check_tenancy_owner(root):
     if gloss.is_file() and link not in _entries(gloss.read_text(encoding="utf-8")).get("family", ""):
         problems.append("GLOSSARY.md 'family' entry does not link " + TENANCY_TARGET)
     for rel in _docs(root):
-        for lineno, kind, line in _guarded_lines(root, rel):
+        for lineno, kind, line in _guarded_lines(root, rel, TENANCY_OWNERS):
             if kind != "prose":
                 continue
             for rx in TENANCY_OWNER_STATEMENTS:
@@ -988,8 +1080,8 @@ def check_list_type_docs(root):
     """The code owns the list_type values and default. The template's select
     must yield options (fail closed); AGENTS.md and ARCHITECTURE.md name no
     option as a backticked value; the glossary list_type and value entries
-    claim no default. (Each option needing a glossary entry with text is
-    check_glossary's, through _glossary_terms.)"""
+    claim no default. (The glossary's value entries are check_glossary's,
+    from the closed set GLOSSARY_TERMS.)"""
     options = list_type_options(root)
     if not options:
         return ["%s has no list_type select with options" % LIST_TYPE_TEMPLATE]
@@ -1028,6 +1120,13 @@ def check_schema_rules(root):
         for label, rx in SCHEMA_RULES
         if not re.search(rx, folded, re.I)
     ]
+    pos = 0
+    for label, rx in SCHEMA_REBUILD_SEQUENCE:
+        m = re.compile(rx, re.I).search(folded, pos)
+        if m is None:
+            problems.append("AGENTS.md schema section lacks rebuild step, in order: " + label)
+            break
+        pos = m.end()
     for item in body.splitlines():
         # A bullet carries its lead-in ("Changing a column: ...") into each
         # sentence; a paragraph is read whole.
@@ -1090,6 +1189,7 @@ CHECKS = [
     check_request_flow_scope,
     check_assignee_owner,
     check_tenancy_owner,
+    check_tenancy_table,
     check_list_type_docs,
     check_schema_rules,
     check_schemas_unused,
@@ -1604,7 +1704,8 @@ class NegativeTests(unittest.TestCase):
         self.assertIn("other", "another")
 
     def test_glossary_every_term_is_checked(self):
-        for term in GLOSSARY_TERMS + list_type_options(REAL_ROOT):
+        self.assertEqual(len(GLOSSARY_TERMS), 13)
+        for term in GLOSSARY_TERMS:
             with self.subTest(term=term):
                 shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
                 self.edit(
@@ -1612,6 +1713,25 @@ class NegativeTests(unittest.TestCase):
                     lambda t: re.sub(r"^### " + re.escape(term) + r"\n", "", t, flags=re.M),
                 )
                 self.assertEqual(terms_missing(self.root), [term])
+
+    def test_glossary_term_still_required_when_its_option_is_retired(self):
+        # The closed set does not follow the template: retire the `other`
+        # option and delete its entry, and the term is still reported.
+        tmpl = self.root / LIST_TYPE_TEMPLATE
+        tmpl.write_text(
+            '<select name="list_type">\n<option value="shopping">S</option>\n'
+            '<option value="chores">C</option>\n</select>\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(list_type_options(self.root), ["shopping", "chores"])
+        self.edit("docs/GLOSSARY.md", lambda t: re.sub(r"### other\n.*?(?=\n### |\Z)", "", t, flags=re.S))
+        self.assertNotIn("### other", _read(self.root, "docs/GLOSSARY.md"))
+        self.assertEqual(terms_missing(self.root), ["other"])
+        self.assertEqual(check_glossary(self.root), ["GLOSSARY.md has no entry for term: other"])
+        # And with no list_type select at all, every value is still required.
+        tmpl.write_text("<p>no select</p>\n", encoding="utf-8")
+        self.edit("docs/GLOSSARY.md", lambda t: t.replace("### shopping\n", "").replace("### chores\n", ""))
+        self.assertEqual(terms_missing(self.root), ["shopping", "chores", "other"])
 
     def test_glossary_accepts_bold_lead_but_not_bold_in_prose(self):
         self.edit("docs/GLOSSARY.md", lambda t: t.replace("### member\n", "**Member**: a user.\n"))
@@ -1792,9 +1912,6 @@ class NegativeTests(unittest.TestCase):
     def test_each_tenancy_bullet_is_required(self):
         for label, marker in [
             ("child rows through a filtered parent", "- Child rows"),
-            ("dashboard resolves the user by hand", "- The dashboard"),
-            ("family routes use get_current_user", "- The family routes"),
-            ("assigned_to gap", "- Known gap"),
         ]:
             with self.subTest(label=label):
                 shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
@@ -2018,35 +2135,42 @@ class NegativeTests(unittest.TestCase):
 
     def test_architecture_without_assignee_pointer(self):
         _, pointer = ASSIGNEE_POINTER
-        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace(pointer + "\n", ""))
+        self.edit("AGENTS.md", lambda t: t.replace(pointer + "\n", ""))
         self.assertEqual(
             check_assignee_owner(self.root),
-            ["docs/ARCHITECTURE.md does not hold the one pinned pointer to AGENTS.md for the assigned_to exception"],
+            ["AGENTS.md does not hold the one pinned pointer to the router table for the assigned_to exception"],
         )
 
     def test_assignee_pointer_only_in_code_block_does_not_count(self):
         _, pointer = ASSIGNEE_POINTER
-        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace(pointer + "\n", "```\n" + pointer + "\n```\n"))
+        self.edit("AGENTS.md", lambda t: t.replace(pointer + "\n", "```\n" + pointer + "\n```\n"))
         self.assertEqual(
             check_assignee_owner(self.root),
-            ["docs/ARCHITECTURE.md does not hold the one pinned pointer to AGENTS.md for the assigned_to exception"],
+            ["AGENTS.md does not hold the one pinned pointer to the router table for the assigned_to exception"],
         )
 
-    def test_assignee_owner_bullet_copied_into_tasks_is_reported(self):
-        # Ownership is by section position: the exact owning bullet, copied
-        # verbatim out of the Tenancy rule section, is a second copy.
+    def test_assignee_owner_row_copied_out_of_the_table_is_reported(self):
+        # Ownership is by section position: the exact owning table row,
+        # copied verbatim out of ARCHITECTURE.md's Tenancy section, is a
+        # second copy, into AGENTS.md's tenancy rule or ARCHITECTURE.md's Tasks.
         owner = next(
-            ln for ln in _read(REAL_ROOT, "AGENTS.md").splitlines() if ln.startswith("- Known gap: `assigned_to`")
+            ln for ln in _read(REAL_ROOT, "docs/ARCHITECTURE.md").splitlines()
+            if ln.startswith("| `app/routers/tasks.py`")
         )
-        self.edit("AGENTS.md", lambda t: t.replace("## Other notes\n", owner + "\n\n## Other notes\n"))
-        problems = check_assignee_owner(self.root)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertTrue(problems[0].startswith("AGENTS.md:"), problems)
-        self.assertIn(owner.strip(), problems[0])
+        self.assertIn("assigned_to", owner)
+        for rel, anchor in (("AGENTS.md", "## Schema changes\n"), ("docs/ARCHITECTURE.md", "## Scraper pipeline\n")):
+            with self.subTest(doc=rel):
+                shutil.copy2(REAL_ROOT / rel, self.root / rel)
+                self.edit(rel, lambda t: t.replace(anchor, owner + "\n\n" + anchor))
+                problems = check_assignee_owner(self.root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertTrue(problems[0].startswith(rel + ":"), problems)
+                self.assertIn(owner.strip(), problems[0])
+                shutil.copy2(REAL_ROOT / rel, self.root / rel)
 
     def test_assignee_in_owner_section_only_moves_when_the_section_moves(self):
         # Renaming the owning heading takes its lines out of the exemption.
-        self.edit("AGENTS.md", lambda t: t.replace("## Tenancy rule\n", "## Isolation\n"))
+        self.edit("docs/ARCHITECTURE.md", lambda t: t.replace("## Tenancy\n", "## Isolation\n"))
         problems = check_assignee_owner(self.root)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("Known gap", problems[0])
@@ -2084,13 +2208,7 @@ class NegativeTests(unittest.TestCase):
                     self.assertIn("restates the tenancy rule", problems[0])
 
     def test_tenancy_pointers_are_required(self):
-        arch_tenancy = "Tenancy is owned by [AGENTS.md](../AGENTS.md#tenancy-rule)"
         cases = [
-            (
-                "docs/ARCHITECTURE.md",
-                lambda t: t.replace(arch_tenancy, "Tenancy is owned by AGENTS.md"),
-                "ARCHITECTURE.md Tenancy section does not link ../AGENTS.md#tenancy-rule",
-            ),
             (
                 "docs/ARCHITECTURE.md",
                 lambda t: t.replace(
@@ -2107,11 +2225,6 @@ class NegativeTests(unittest.TestCase):
                 ),
                 "GLOSSARY.md 'family' entry does not link ../AGENTS.md#tenancy-rule",
             ),
-            (
-                "docs/ARCHITECTURE.md",
-                lambda t: t.replace(arch_tenancy, "A second line.\n\nA third line.\n\n" + arch_tenancy),
-                "ARCHITECTURE.md Tenancy section has 3 prose lines; it may only point to AGENTS.md",
-            ),
         ]
         for i, (rel, fn, expected) in enumerate(cases):
             with self.subTest(case=i):
@@ -2119,6 +2232,71 @@ class NegativeTests(unittest.TestCase):
                     shutil.copy2(REAL_ROOT / doc, self.root / doc)
                 self.edit(rel, fn)
                 self.assertEqual(check_tenancy_owner(self.root), [expected])
+
+    def test_tenancy_table_reports_every_gap(self):
+        def drop_row(router):
+            return lambda t: "\n".join(
+                ln for ln in t.splitlines() if not ln.startswith("| `%s`" % router)
+            ) + "\n"
+
+        cases = [
+            ("docs/ARCHITECTURE.md", drop_row("app/routers/recipes.py"),
+             ["ARCHITECTURE.md tenancy table has no row for router: app/routers/recipes.py"]),
+            ("docs/ARCHITECTURE.md", drop_row("app/routers/auth.py"),
+             ["ARCHITECTURE.md tenancy table has no row for router: app/routers/auth.py"]),
+            ("docs/ARCHITECTURE.md", drop_row("app/routers/family_routes.py"),
+             ["ARCHITECTURE.md tenancy table has no row for router: app/routers/family_routes.py",
+              "ARCHITECTURE.md tenancy table lacks: family routes use get_current_user"]),
+            ("docs/ARCHITECTURE.md", drop_row("app/routers/tasks.py"),
+             ["ARCHITECTURE.md tenancy table has no row for router: app/routers/tasks.py",
+              "ARCHITECTURE.md tenancy table lacks: assigned_to gap"]),
+            ("docs/ARCHITECTURE.md", lambda t: re.sub(r"^\| dashboard.*\n", "", t, flags=re.M),
+             ["ARCHITECTURE.md tenancy table lacks: dashboard resolves the user by hand"]),
+            ("docs/ARCHITECTURE.md", lambda t: re.sub(r"^Insert rule:.*\n", "", t, flags=re.M),
+             ["ARCHITECTURE.md Tenancy section lacks the insert rule"]),
+            ("docs/ARCHITECTURE.md", lambda t: t.replace(", never from the request", ""),
+             ["ARCHITECTURE.md Tenancy section lacks the insert rule"]),
+            ("docs/ARCHITECTURE.md", lambda t: re.sub(r"^\|.*\n", "", t, flags=re.M),
+             ["ARCHITECTURE.md Tenancy section has no router table"]
+             + ["ARCHITECTURE.md tenancy table has no row for router: " + r for r in _router_files(REAL_ROOT)]
+             + ["ARCHITECTURE.md tenancy table lacks: " + label for label, _, _ in TENANCY_ROW_RULES]),
+            ("docs/ARCHITECTURE.md",
+             lambda t: t.replace("The general rule is in [AGENTS.md](../AGENTS.md#tenancy-rule).", "The general rule is in AGENTS.md."),
+             ["ARCHITECTURE.md Tenancy section does not link ../AGENTS.md#tenancy-rule"]),
+            ("docs/ARCHITECTURE.md",
+             lambda t: t.replace("| dashboard (`app/main.py`)", "| `app/routers/shopping.py` | x | x | x |\n| dashboard (`app/main.py`)"),
+             ["ARCHITECTURE.md tenancy table has a row for unknown router: app/routers/shopping.py"]),
+            ("AGENTS.md", lambda t: t.replace("(docs/ARCHITECTURE.md#tenancy)", "(docs/ARCHITECTURE.md)"),
+             ["AGENTS.md tenancy rule does not link docs/ARCHITECTURE.md#tenancy"]),
+        ]
+        for i, (rel, fn, expected) in enumerate(cases):
+            with self.subTest(case=i):
+                for doc in ("AGENTS.md", "docs/ARCHITECTURE.md"):
+                    shutil.copy2(REAL_ROOT / doc, self.root / doc)
+                self.edit(rel, fn)
+                self.assertEqual(check_tenancy_table(self.root), expected)
+
+    def test_new_router_needs_a_tenancy_row(self):
+        (self.root / "app" / "routers" / "shopping.py").write_text("router = None\n", encoding="utf-8")
+        self.assertEqual(
+            check_tenancy_table(self.root),
+            ["ARCHITECTURE.md tenancy table has no row for router: app/routers/shopping.py"],
+        )
+        self.assertEqual(_router_files(self.root).count("app/routers/__init__.py"), 0)
+
+    def test_router_row_restated_in_agents_is_reported(self):
+        row = next(
+            ln for ln in _read(REAL_ROOT, "docs/ARCHITECTURE.md").splitlines()
+            if ln.startswith("| `app/routers/recipes.py`")
+        )
+        for text in (row, "- `app/routers/recipes.py` filters every route by family."):
+            with self.subTest(text=text):
+                shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
+                self.edit("AGENTS.md", lambda t: t.replace("## Schema changes\n", text + "\n\n## Schema changes\n"))
+                self.assertEqual(
+                    check_tenancy_table(self.root),
+                    ["AGENTS.md tenancy rule restates a router row owned by docs/ARCHITECTURE.md: " + text],
+                )
 
     def test_real_agents_tenancy_section_is_the_owner(self):
         # Its own lines trip the statement regexes, and that is allowed there only.
@@ -2132,8 +2310,13 @@ class NegativeTests(unittest.TestCase):
         self.assertEqual(len(check_tenancy_owner(self.root)), len(hits))
 
     def test_list_type_options_read_only_their_own_select(self):
-        self.assertEqual(list_type_options(REAL_ROOT), ["shopping", "chores", "other"])
         tmpl = self.root / LIST_TYPE_TEMPLATE
+        tmpl.write_text(
+            '<select name="list_type"><option value="a">A</option><option value="b">B</option></select>\n'
+            '<select name="x"><option value="y">Y</option></select>\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(list_type_options(self.root), ["a", "b"])
         tmpl.write_text(
             '<select name="list_type"></select>\n<select name="x"><option value="y">Y</option></select>\n',
             encoding="utf-8",
@@ -2142,16 +2325,8 @@ class NegativeTests(unittest.TestCase):
 
     def test_list_type_docs_report_every_drift(self):
         options = list_type_options(REAL_ROOT)
+        self.assertGreaterEqual(len(options), 2)
         cases = [
-            (
-                "new option without a glossary entry",
-                lambda: self.edit(
-                    LIST_TYPE_TEMPLATE,
-                    lambda t: t.replace('<option value="other">', '<option value="errands">E</option>\n<option value="other">'),
-                ),
-                check_glossary,
-                ["GLOSSARY.md has no entry for term: errands"],
-            ),
             (
                 "option backticked in AGENTS.md",
                 lambda: self.edit("AGENTS.md", lambda t: t + "\nNew lists are `%s`.\n" % options[0]),
@@ -2207,6 +2382,10 @@ class NegativeTests(unittest.TestCase):
             "integrity check": ("`PRAGMA integrity_check`", "a check"),
             "foreign key check": ("`PRAGMA foreign_key_check`", "another check"),
             "never delete recipes.db": ("loses every family's data", "is a bad idea"),
+            "stop all writers": ("Stop the app, so no writer is left", "Prepare"),
+            "untouched backup": ("Keep an untouched backup of `recipes.db`", "Consider a backup"),
+            "fresh snapshot at cutover": ("now, with the app stopped,", "at some point"),
+            "never promote the rehearsal copy": ("Never promote the rehearsal copy", "Mind the rehearsal copy"),
         }
         self.assertEqual(sorted(markers), sorted(label for label, _ in SCHEMA_RULES))
         for label, (old, new) in markers.items():
@@ -2217,6 +2396,72 @@ class NegativeTests(unittest.TestCase):
         shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
         self.edit("AGENTS.md", lambda t: t.replace("## Schema changes\n", "## Database\n"))
         self.assertEqual(check_schema_rules(self.root), ["AGENTS.md has no '## Schema changes' section"])
+
+    def test_rebuild_sequence_steps_removed_or_reordered_are_reported(self):
+        steps = {
+            "create the new table": "4. Create the new table with the new schema, under a temporary name.\n",
+            "copy the rows": "5. Copy the rows into it from the old table (`INSERT INTO ... SELECT ... FROM ...`).\n",
+            "drop the old table": "6. Drop the old table.\n",
+            "rename the new table": "7. Rename the new table to the old name.\n",
+        }
+        real = _read(REAL_ROOT, "AGENTS.md")
+        for line in steps.values():
+            self.assertIn(line, real)
+        # Each step removed alone; the first missing one is reported.
+        for label, line in steps.items():
+            with self.subTest(removed=label):
+                shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
+                self.edit("AGENTS.md", lambda t: t.replace(line, ""))
+                self.assertEqual(
+                    check_schema_rules(self.root),
+                    ["AGENTS.md schema section lacks rebuild step, in order: " + label],
+                )
+        # All four structural steps removed while the index, uniqueness and
+        # integrity steps stay: still reported.
+        shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
+
+        def drop_all(t):
+            for line in steps.values():
+                t = t.replace(line, "")
+            return t
+
+        self.edit("AGENTS.md", drop_all)
+        self.assertIn("Recreate every index and unique constraint", _read(self.root, "AGENTS.md"))
+        self.assertEqual(
+            check_schema_rules(self.root),
+            ["AGENTS.md schema section lacks rebuild step, in order: create the new table"],
+        )
+        # Out of order: drop before copy, and commit before begin.
+        for label, fn in [
+            ("copy before drop", lambda t: t.replace(
+                steps["copy the rows"] + steps["drop the old table"],
+                steps["drop the old table"] + steps["copy the rows"])),
+            ("begin before commit", lambda t: t.replace("3. Begin a transaction", "3. Commit the transaction first").replace(
+                "10. Commit the transaction", "10. Begin a transaction")),
+        ]:
+            with self.subTest(order=label):
+                shutil.copy2(REAL_ROOT / "AGENTS.md", self.root / "AGENTS.md")
+                self.edit("AGENTS.md", fn)
+                problems = check_schema_rules(self.root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("lacks rebuild step, in order", problems[0])
+
+    def test_cutover_that_promotes_the_rehearsal_copy_is_reported(self):
+        # The old guidance: migrate a copy, then replace the original with it.
+        old = (
+            "Rehearsal: run the rebuild on a copy of the existing `recipes.db`, never on the original, "
+            "then start the app on that copy. Replace the original only after that works.\n"
+        )
+        self.edit(
+            "AGENTS.md",
+            lambda t: re.sub(r"Rehearsal: .*?(?=\nDeleting `recipes\.db`)", old, t, flags=re.S),
+        )
+        self.assertEqual(
+            check_schema_rules(self.root),
+            ["AGENTS.md schema section lacks: " + label for label in (
+                "stop all writers", "untouched backup", "fresh snapshot at cutover", "never promote the rehearsal copy",
+            )],
+        )
 
     def test_alter_table_presented_as_changing_a_column_is_reported(self):
         for sentence in [
@@ -2244,7 +2489,7 @@ class NegativeTests(unittest.TestCase):
         )
 
     def test_glossary_every_definition_is_checked(self):
-        for term in GLOSSARY_TERMS + list_type_options(REAL_ROOT):
+        for term in GLOSSARY_TERMS:
             with self.subTest(term=term):
                 shutil.copy2(REAL_ROOT / "docs" / "GLOSSARY.md", self.root / "docs" / "GLOSSARY.md")
                 self.edit(
